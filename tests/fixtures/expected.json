@@ -1,0 +1,60 @@
+{
+  "mode": "Rules v1, ML off. Import either demo file once. Repeat identical bytes for the retry check.",
+  "assets": {
+    "payroll": true,
+    "portal": false
+  },
+  "accepted": 43,
+  "windows": 9,
+  "alerts": [
+    {
+      "source_ip": "192.0.2.40",
+      "rules": [
+        "R1",
+        "R2",
+        "R3"
+      ],
+      "events": 11,
+      "risk": 100,
+      "severity": "critical"
+    },
+    {
+      "source_ip": "192.0.2.10",
+      "rules": [
+        "R1",
+        "R3"
+      ],
+      "events": 6,
+      "risk": 85,
+      "severity": "high"
+    },
+    {
+      "source_ip": "192.0.2.30",
+      "rules": [
+        "R2"
+      ],
+      "events": 5,
+      "risk": 55,
+      "severity": "medium"
+    },
+    {
+      "source_ip": "192.0.2.20",
+      "rules": [
+        "R1"
+      ],
+      "events": 5,
+      "risk": 45,
+      "severity": "medium"
+    }
+  ],
+  "no_alert": [
+    "192.0.2.50",
+    "192.0.2.60",
+    "192.0.2.70",
+    "192.0.2.80"
+  ],
+  "invalid.csv": "422 invalid outcome on data row 2. No accepted rows.",
+  "duplicate-id.csv": "422 repeated event_ref on data row 2. No accepted rows.",
+  "repeat_exact_bytes": "200 existing import. No new events or alerts.",
+  "note": "Test oracle for rule behavior only. These are not labels for training or evaluation."
+}

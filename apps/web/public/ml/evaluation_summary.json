@@ -1,0 +1,261 @@
+{
+  "generated_at": "2026-12-18T12:04:05.512658+00:00",
+  "generator_version": "sim-v1.0",
+  "feature_version": "v1",
+  "feature_names": [
+    "failure_count",
+    "success_count",
+    "distinct_failed_accounts",
+    "max_account_failures",
+    "window_span_seconds",
+    "shortest_failure_gap_seconds",
+    "missing_shortest_gap",
+    "success_delay_seconds",
+    "missing_success_delay",
+    "failure_concentration_ratio",
+    "success_ratio",
+    "asset_critical",
+    "success_after_r1"
+  ],
+  "elapsed_seconds": 1.573,
+  "dataset_manifest": {
+    "seed": 20261218,
+    "total_batches": 30,
+    "train_batches": 18,
+    "validation_batches": 6,
+    "test_batches": 6,
+    "excluded_mixed_label_windows": 10,
+    "total_candidate_alerts": 720,
+    "positive_scenarios_total": 380,
+    "positive_scenarios_covered": 360,
+    "detection_coverage": 0.9474
+  },
+  "validation_comparison": {
+    "rules_only": {
+      "mean_precision_at_10": 0.433333,
+      "per_batch_p10": [
+        0.5,
+        0.5,
+        0.4,
+        0.3,
+        0.6,
+        0.3
+      ],
+      "mean_high_impact_top_10": 2.8333,
+      "mean_fp_top_10": 5.6667,
+      "average_precision": 0.454099,
+      "precision": 0.440945,
+      "recall": 0.918033,
+      "f1": 0.595745,
+      "threshold": 0.475,
+      "confusion_matrix": [
+        [
+          12,
+          71
+        ],
+        [
+          5,
+          56
+        ]
+      ],
+      "tie_rate": 0.6944,
+      "candidate_count": 144
+    },
+    "logistic_regression": {
+      "mean_precision_at_10": 0.483333,
+      "per_batch_p10": [
+        0.5,
+        0.5,
+        0.5,
+        0.3,
+        0.6,
+        0.5
+      ],
+      "mean_high_impact_top_10": 3.1667,
+      "mean_fp_top_10": 5.1667,
+      "average_precision": 0.952229,
+      "precision": 0.859375,
+      "recall": 0.901639,
+      "f1": 0.88,
+      "threshold": 0.45,
+      "confusion_matrix": [
+        [
+          74,
+          9
+        ],
+        [
+          6,
+          55
+        ]
+      ],
+      "tie_rate": 0.3403,
+      "candidate_count": 144
+    },
+    "random_forest": {
+      "mean_precision_at_10": 0.483333,
+      "per_batch_p10": [
+        0.5,
+        0.5,
+        0.5,
+        0.3,
+        0.6,
+        0.5
+      ],
+      "mean_high_impact_top_10": 3.1667,
+      "mean_fp_top_10": 5.1667,
+      "average_precision": 0.963083,
+      "precision": 0.945455,
+      "recall": 0.852459,
+      "f1": 0.896552,
+      "threshold": 0.6,
+      "confusion_matrix": [
+        [
+          80,
+          3
+        ],
+        [
+          9,
+          52
+        ]
+      ],
+      "tie_rate": 0.3472,
+      "candidate_count": 144
+    },
+    "rf_selected_max_depth": 4
+  },
+  "promotion_decision": {
+    "selected_model": "random_forest",
+    "best_candidate": "random_forest",
+    "promoted": true,
+    "min_precision_at_10_gain": 0.05,
+    "validation_gain": 0.05,
+    "reason": "random_forest improved validation Precision@10 by +0.0500 (>= +0.05) and preserved critical-asset top-10 count (3.17 vs 2.83).",
+    "artifact": {
+      "model_version": "socmind-random_forest-v1",
+      "path": "ml\\artifacts\\socmind-random_forest-v1.joblib",
+      "sha256": "e0a16b6fea27d16b49274fb4b04e28d8f63796b6823d3d8a5509dbac9e721449"
+    }
+  },
+  "held_out_test": {
+    "rules_only": {
+      "mean_precision_at_10": 0.533333,
+      "per_batch_p10": [
+        0.6,
+        0.4,
+        0.8,
+        0.4,
+        0.5,
+        0.5
+      ],
+      "mean_high_impact_top_10": 3.5,
+      "mean_fp_top_10": 4.6667,
+      "average_precision": 0.540275,
+      "precision": 0.515152,
+      "recall": 0.957746,
+      "f1": 0.669951,
+      "threshold": 0.475,
+      "confusion_matrix": [
+        [
+          9,
+          64
+        ],
+        [
+          3,
+          68
+        ]
+      ],
+      "tie_rate": 0.7014,
+      "candidate_count": 144
+    },
+    "logistic_regression": {
+      "mean_precision_at_10": 0.65,
+      "per_batch_p10": [
+        0.6,
+        0.5,
+        0.8,
+        0.5,
+        0.7,
+        0.8
+      ],
+      "mean_high_impact_top_10": 4.0,
+      "mean_fp_top_10": 3.5,
+      "average_precision": 0.943502,
+      "precision": 0.853333,
+      "recall": 0.901408,
+      "f1": 0.876712,
+      "threshold": 0.45,
+      "confusion_matrix": [
+        [
+          62,
+          11
+        ],
+        [
+          7,
+          64
+        ]
+      ],
+      "tie_rate": 0.3681,
+      "candidate_count": 144
+    },
+    "random_forest": {
+      "mean_precision_at_10": 0.65,
+      "per_batch_p10": [
+        0.6,
+        0.5,
+        0.8,
+        0.5,
+        0.7,
+        0.8
+      ],
+      "mean_high_impact_top_10": 4.0,
+      "mean_fp_top_10": 3.5,
+      "average_precision": 0.956366,
+      "precision": 0.893939,
+      "recall": 0.830986,
+      "f1": 0.861314,
+      "threshold": 0.6,
+      "confusion_matrix": [
+        [
+          66,
+          7
+        ],
+        [
+          12,
+          59
+        ]
+      ],
+      "tie_rate": 0.3611,
+      "candidate_count": 144
+    },
+    "selected_hybrid": {
+      "mean_precision_at_10": 0.65,
+      "per_batch_p10": [
+        0.6,
+        0.5,
+        0.8,
+        0.5,
+        0.7,
+        0.8
+      ],
+      "mean_high_impact_top_10": 4.0,
+      "mean_fp_top_10": 3.5,
+      "average_precision": 0.956366,
+      "precision": 0.893939,
+      "recall": 0.830986,
+      "f1": 0.861314,
+      "threshold": 0.6,
+      "confusion_matrix": [
+        [
+          66,
+          7
+        ],
+        [
+          12,
+          59
+        ]
+      ],
+      "tie_rate": 0.3611,
+      "candidate_count": 144
+    }
+  }
+}

@@ -1,0 +1,574 @@
+"""SQLAlchemy ORM models for SOCMind AI (Phase 1-3)."""
+
+from __future__ import annotations
+
+import uuid
+from datetime import datetime, timezone
+from decimal import Decimal
+
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    CheckConstraint,
+    Computed,
+    Float,
+    ForeignKey,
+    ForeignKeyConstraint,
+    Index,
+    Integer,
+    LargeBinary,
+    Numeric,
+    String,
+    Text,
+    UniqueConstraint,
+    text,
+)
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from socmind_service.db import (
+    GUID,
+    Base,
+    INETType,
+    JSONBType,
+    TextArrayType,
+    UTCDateTime,
+)
+
+
+def utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+class User(Base):
+    __tablename__ = "users"
+
+    id: Mapped[uuid.UUID] = mapped_column(GUID(), primary_key=True, default=uuid.uuid4)
+    handle: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    password_hash: Mapped[str] = mapped_column(Text, nullable=False)
+    role: Mapped[str] = mapped_column(Text, nullable=False)
+    active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+
+    __table_args__ = (
+        CheckConstraint("role IN ('analyst','admin')", name="ck_users_role"),
+    )
+
+
+class SessionRecord(Base):
+    __tablename__ = "sessions"
+
+    token_digest: Mapped[bytes] = mapped_column(LargeBinary, primary_key=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(GUID(), ForeignKey("users.id"), nullable=False)
+    csrf_digest: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+    seen_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+    expires_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
+
+    user: Mapped[User] = relationship("User")
+
+    __table_args__ = (
+        CheckConstraint("expires_at > created_at", name="ck_sessions_expiry"),
+    )
+
+
+class Asset(Base):
+    __tablename__ = "assets"
+
+    asset_ref: Mapped[str] = mapped_column(String(64), primary_key=True)
+    critical: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+
+
+class LogSource(Base):
+    __tablename__ = "log_sources"
+
+    id: Mapped[uuid.UUID] = mapped_column(GUID(), primary_key=True, default=uuid.uuid4)
+    name: Mapped[str] = mapped_column(String(100), unique=True, nullable=False)
+    source_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    data_mode: Mapped[str] = mapped_column(String(16), nullable=False, default="live")
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="connecting")
+    config_json: Mapped[dict] = mapped_column(JSONBType(), nullable=False, default=dict)
+    created_by: Mapped[uuid.UUID] = mapped_column(GUID(), ForeignKey("users.id"), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+
+    __table_args__ = (
+        CheckConstraint(
+            "source_type IN ('csv_json','ingest_api','app_auth','linux_auth','web_access','firewall','synthetic')",
+            name="ck_log_sources_type",
+        ),
+        CheckConstraint("data_mode IN ('demo','live')", name="ck_log_sources_mode"),
+        CheckConstraint(
+            "status IN ('connected','connecting','disconnected','degraded','disabled','error')",
+            name="ck_log_sources_status",
+        ),
+    )
+
+
+class IngestionCredential(Base):
+    __tablename__ = "ingestion_credentials"
+
+    id: Mapped[uuid.UUID] = mapped_column(GUID(), primary_key=True, default=uuid.uuid4)
+    source_id: Mapped[uuid.UUID] = mapped_column(
+        GUID(), ForeignKey("log_sources.id", ondelete="CASCADE"), nullable=False
+    )
+    key_prefix: Mapped[str] = mapped_column(String(20), nullable=False)
+    secret_digest: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_by: Mapped[uuid.UUID] = mapped_column(GUID(), ForeignKey("users.id"), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+    revoked_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+
+    __table_args__ = (Index("idx_ingest_creds_source", "source_id", "active"),)
+
+
+class SourceHealth(Base):
+    __tablename__ = "source_health"
+
+    source_id: Mapped[uuid.UUID] = mapped_column(
+        GUID(), ForeignKey("log_sources.id", ondelete="CASCADE"), primary_key=True
+    )
+    last_event_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    last_heartbeat_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    events_received: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    parsing_errors: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    avg_latency_ms: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    last_error: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+
+
+class ImportJob(Base):
+    __tablename__ = "imports"
+
+    id: Mapped[uuid.UUID] = mapped_column(GUID(), primary_key=True, default=uuid.uuid4)
+    uploaded_by: Mapped[uuid.UUID] = mapped_column(GUID(), ForeignKey("users.id"), nullable=False)
+    digest: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    state: Mapped[str] = mapped_column(Text, nullable=False, default="queued")
+    accepted: Mapped[int] = mapped_column(Integer, nullable=False)
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    lease_token: Mapped[uuid.UUID | None] = mapped_column(GUID(), nullable=True)
+    lease_until: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    error_code: Mapped[str | None] = mapped_column(String(60), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+    finished_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+
+    __table_args__ = (
+        CheckConstraint("state IN ('queued','running','complete','failed')", name="ck_imports_state"),
+        CheckConstraint("accepted BETWEEN 1 AND 10000", name="ck_imports_accepted"),
+        CheckConstraint("attempts BETWEEN 0 AND 3", name="ck_imports_attempts"),
+        CheckConstraint(
+            "(state = 'running' AND lease_token IS NOT NULL AND lease_until IS NOT NULL) "
+            "OR (state <> 'running' AND lease_token IS NULL AND lease_until IS NULL)",
+            name="ck_imports_lease",
+        ),
+        Index(
+            "queue_pick",
+            "state",
+            "created_at",
+            postgresql_where=text("state IN ('queued','running')"),
+        ),
+    )
+
+
+class Event(Base):
+    __tablename__ = "events"
+
+    id: Mapped[uuid.UUID] = mapped_column(GUID(), primary_key=True, default=uuid.uuid4)
+    import_id: Mapped[uuid.UUID | None] = mapped_column(
+        GUID(), ForeignKey("imports.id", ondelete="CASCADE"), nullable=True
+    )
+    source_id: Mapped[uuid.UUID | None] = mapped_column(
+        GUID(), ForeignKey("log_sources.id", ondelete="SET NULL"), nullable=True
+    )
+    event_ref: Mapped[str] = mapped_column(String(64), nullable=False)
+    occurred_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
+    ingested_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+    source_ip: Mapped[str] = mapped_column(INETType(), nullable=False)
+    dest_ip: Mapped[str | None] = mapped_column(INETType(), nullable=True)
+    src_port: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    dst_port: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    protocol: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    category: Mapped[str] = mapped_column(String(64), nullable=False, default="authentication")
+    action: Mapped[str] = mapped_column(String(64), nullable=False, default="login")
+    user_ref: Mapped[str] = mapped_column(String(64), nullable=False)
+    asset_ref: Mapped[str] = mapped_column(String(64), ForeignKey("assets.asset_ref"), nullable=False)
+    hostname_alias: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    outcome: Mapped[str] = mapped_column(Text, nullable=False)
+    severity: Mapped[str] = mapped_column(String(24), nullable=False, default="informational")
+    country_code: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    rule_refs: Mapped[list[str]] = mapped_column(TextArrayType(), nullable=False, default=list)
+    metadata_json: Mapped[dict] = mapped_column(JSONBType(), nullable=False, default=dict)
+    data_mode: Mapped[str] = mapped_column(String(16), nullable=False, default="demo")
+    processing_status: Mapped[str] = mapped_column(String(24), nullable=False, default="processed")
+
+    __table_args__ = (
+        UniqueConstraint("import_id", "event_ref", name="uq_events_import_ref"),
+        UniqueConstraint("import_id", "id", name="uq_events_import_id"),
+        CheckConstraint("import_id IS NOT NULL OR source_id IS NOT NULL", name="ck_events_origin"),
+        CheckConstraint("outcome IN ('failure','success')", name="ck_events_outcome"),
+        CheckConstraint("data_mode IN ('demo','live')", name="ck_events_mode"),
+        CheckConstraint("processing_status IN ('queued','processed','error')", name="ck_events_proc"),
+        Index("event_window", "import_id", "source_ip", "asset_ref", "occurred_at"),
+        Index("idx_events_stream", "data_mode", "ingested_at", "id"),
+        Index("idx_events_source_ref", "source_id", "event_ref"),
+    )
+
+
+class StreamCheckpoint(Base):
+    __tablename__ = "stream_checkpoints"
+
+    stream_name: Mapped[str] = mapped_column(String(64), primary_key=True)
+    last_event_time: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    last_event_id: Mapped[uuid.UUID | None] = mapped_column(GUID(), nullable=True)
+    events_processed: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+
+
+class FailedEventQuarantine(Base):
+    __tablename__ = "failed_events_quarantine"
+
+    id: Mapped[uuid.UUID] = mapped_column(GUID(), primary_key=True, default=uuid.uuid4)
+    source_id: Mapped[uuid.UUID | None] = mapped_column(
+        GUID(), ForeignKey("log_sources.id", ondelete="SET NULL"), nullable=True
+    )
+    raw_excerpt: Mapped[str] = mapped_column(String(1000), nullable=False)
+    error_code: Mapped[str] = mapped_column(String(64), nullable=False)
+    error_message: Mapped[str] = mapped_column(String(400), nullable=False)
+    data_mode: Mapped[str] = mapped_column(String(16), nullable=False, default="live")
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+
+
+class ModelRegistry(Base):
+    __tablename__ = "models"
+
+    version: Mapped[str] = mapped_column(String(64), primary_key=True)
+    artifact_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    feature_version: Mapped[str] = mapped_column(String(64), nullable=False)
+    metrics: Mapped[dict] = mapped_column(JSONBType(), nullable=False)
+    registered_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+
+
+class Incident(Base):
+    __tablename__ = "incidents"
+
+    id: Mapped[uuid.UUID] = mapped_column(GUID(), primary_key=True, default=uuid.uuid4)
+    title: Mapped[str] = mapped_column(String(120), nullable=False)
+    owner_id: Mapped[uuid.UUID] = mapped_column(GUID(), ForeignKey("users.id"), nullable=False)
+    state: Mapped[str] = mapped_column(Text, nullable=False, default="open")
+    resolution: Mapped[str | None] = mapped_column(String(2000), nullable=True)
+    version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    data_mode: Mapped[str] = mapped_column(String(16), nullable=False, default="demo")
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+    closed_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+
+    __table_args__ = (
+        CheckConstraint("state IN ('open','investigating','closed')", name="ck_incidents_state"),
+        CheckConstraint("data_mode IN ('demo','live')", name="ck_incidents_mode"),
+        CheckConstraint("version > 0", name="ck_incidents_version"),
+        CheckConstraint(
+            "(state = 'closed' AND closed_at IS NOT NULL AND length(trim(coalesce(resolution,''))) > 0) "
+            "OR (state <> 'closed' AND closed_at IS NULL)",
+            name="ck_incidents_closure",
+        ),
+    )
+
+
+def compute_severity(risk: int) -> str:
+    if risk >= 90:
+        return "critical"
+    if risk >= 70:
+        return "high"
+    if risk >= 40:
+        return "medium"
+    if risk >= 20:
+        return "low"
+    return "informational"
+
+
+class Alert(Base):
+    __tablename__ = "alerts"
+
+    id: Mapped[uuid.UUID] = mapped_column(GUID(), primary_key=True, default=uuid.uuid4)
+    import_id: Mapped[uuid.UUID | None] = mapped_column(
+        GUID(), ForeignKey("imports.id", ondelete="CASCADE"), nullable=True
+    )
+    source_id: Mapped[uuid.UUID | None] = mapped_column(
+        GUID(), ForeignKey("log_sources.id", ondelete="SET NULL"), nullable=True
+    )
+    source_ip: Mapped[str] = mapped_column(INETType(), nullable=False)
+    asset_ref: Mapped[str] = mapped_column(String(64), ForeignKey("assets.asset_ref"), nullable=False)
+    window_start: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
+    rule_ids: Mapped[list[str]] = mapped_column(TextArrayType(), nullable=False)
+    rule_version: Mapped[str] = mapped_column(String(64), nullable=False)
+    facts: Mapped[dict] = mapped_column(JSONBType(), nullable=False)
+    critical_snapshot: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    rule_points: Mapped[int] = mapped_column(Integer, nullable=False)
+    model_version: Mapped[str | None] = mapped_column(
+        String(64), ForeignKey("models.version"), nullable=True
+    )
+    model_score: Mapped[Decimal | None] = mapped_column(Numeric(7, 6), nullable=True)
+    risk: Mapped[int] = mapped_column(Integer, nullable=False)
+    severity: Mapped[str] = mapped_column(
+        Text,
+        Computed(
+            "CASE WHEN risk >= 90 THEN 'critical' WHEN risk >= 70 THEN 'high' "
+            "WHEN risk >= 40 THEN 'medium' WHEN risk >= 20 THEN 'low' ELSE 'informational' END",
+            persisted=True,
+        ),
+        nullable=False,
+    )
+    owner_id: Mapped[uuid.UUID | None] = mapped_column(GUID(), ForeignKey("users.id"), nullable=True)
+    incident_id: Mapped[uuid.UUID | None] = mapped_column(
+        GUID(), ForeignKey("incidents.id"), nullable=True
+    )
+    state: Mapped[str] = mapped_column(Text, nullable=False, default="new")
+    disposition: Mapped[str | None] = mapped_column(String(2000), nullable=True)
+    version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    data_mode: Mapped[str] = mapped_column(String(16), nullable=False, default="demo")
+    country_code: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+
+    __table_args__ = (
+        UniqueConstraint("import_id", "source_ip", "asset_ref", "window_start", name="uq_alerts_group"),
+        UniqueConstraint("import_id", "id", name="uq_alerts_import_id"),
+        CheckConstraint("import_id IS NOT NULL OR source_id IS NOT NULL", name="ck_alerts_origin"),
+        CheckConstraint("data_mode IN ('demo','live')", name="ck_alerts_mode"),
+        CheckConstraint("rule_points BETWEEN 0 AND 100", name="ck_alerts_rule_points"),
+        CheckConstraint("model_score BETWEEN 0 AND 1", name="ck_alerts_model_score"),
+        CheckConstraint("risk BETWEEN 0 AND 100", name="ck_alerts_risk"),
+        CheckConstraint("(model_version IS NULL) = (model_score IS NULL)", name="ck_alerts_model_pair"),
+        CheckConstraint(
+            "state IN ('new','investigating','escalated','resolved','false_positive')",
+            name="ck_alerts_state",
+        ),
+        CheckConstraint("version > 0", name="ck_alerts_version"),
+        CheckConstraint("state = 'new' OR owner_id IS NOT NULL", name="ck_alerts_owner"),
+        CheckConstraint("state <> 'escalated' OR incident_id IS NOT NULL", name="ck_alerts_incident"),
+        CheckConstraint(
+            "state NOT IN ('resolved','false_positive') OR length(trim(coalesce(disposition,''))) > 0",
+            name="ck_alerts_disposition",
+        ),
+        Index(
+            "alert_queue",
+            text("risk DESC, window_start DESC, id"),
+            postgresql_where=text("state IN ('new','investigating','escalated')"),
+        ),
+        Index("case_members", "incident_id"),
+        Index(
+            "uq_alerts_live_group",
+            "source_id",
+            "source_ip",
+            "asset_ref",
+            "window_start",
+            unique=True,
+            postgresql_where=text("import_id IS NULL AND source_id IS NOT NULL"),
+        ),
+    )
+
+
+class AlertEvent(Base):
+    __tablename__ = "alert_events"
+
+    import_id: Mapped[uuid.UUID | None] = mapped_column(GUID(), nullable=True)
+    alert_id: Mapped[uuid.UUID] = mapped_column(
+        GUID(), ForeignKey("alerts.id", ondelete="CASCADE"), primary_key=True
+    )
+    event_id: Mapped[uuid.UUID] = mapped_column(
+        GUID(), ForeignKey("events.id", ondelete="CASCADE"), primary_key=True
+    )
+
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["import_id", "alert_id"],
+            ["alerts.import_id", "alerts.id"],
+            ondelete="CASCADE",
+            name="fk_alert_events_alert",
+        ),
+        ForeignKeyConstraint(
+            ["import_id", "event_id"],
+            ["events.import_id", "events.id"],
+            ondelete="CASCADE",
+            name="fk_alert_events_event",
+        ),
+    )
+
+
+class Note(Base):
+    __tablename__ = "notes"
+
+    id: Mapped[uuid.UUID] = mapped_column(GUID(), primary_key=True, default=uuid.uuid4)
+    author_id: Mapped[uuid.UUID] = mapped_column(GUID(), ForeignKey("users.id"), nullable=False)
+    alert_id: Mapped[uuid.UUID | None] = mapped_column(
+        GUID(), ForeignKey("alerts.id", ondelete="CASCADE"), nullable=True
+    )
+    incident_id: Mapped[uuid.UUID | None] = mapped_column(
+        GUID(), ForeignKey("incidents.id", ondelete="CASCADE"), nullable=True
+    )
+    body: Mapped[str] = mapped_column(String(2000), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+
+    __table_args__ = (
+        CheckConstraint("length(trim(body)) > 0", name="ck_notes_body"),
+        CheckConstraint(
+            "(alert_id IS NOT NULL AND incident_id IS NULL) "
+            "OR (alert_id IS NULL AND incident_id IS NOT NULL)",
+            name="ck_notes_single_parent",
+        ),
+    )
+
+
+class AuditLog(Base):
+    __tablename__ = "audit_log"
+
+    id: Mapped[uuid.UUID] = mapped_column(GUID(), primary_key=True, default=uuid.uuid4)
+    actor_id: Mapped[uuid.UUID | None] = mapped_column(GUID(), ForeignKey("users.id"), nullable=True)
+    action: Mapped[str] = mapped_column(String(64), nullable=False)
+    target_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    target_id: Mapped[str] = mapped_column(String(80), nullable=False)
+    request_id: Mapped[uuid.UUID] = mapped_column(GUID(), nullable=False)
+    occurred_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+    outcome: Mapped[str] = mapped_column(String(32), nullable=False)
+    change_summary: Mapped[dict] = mapped_column(JSONBType(), nullable=False, default=dict)
+
+    __table_args__ = (Index("audit_time", text("occurred_at DESC")),)
+
+
+class GeolocationCache(Base):
+    __tablename__ = "geolocation_cache"
+
+    ip_address: Mapped[str] = mapped_column(String(64), primary_key=True)
+    is_private: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    is_simulated: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    country_code: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    country_name: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    city: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    region: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    latitude: Mapped[float | None] = mapped_column(Float, nullable=True)
+    longitude: Mapped[float | None] = mapped_column(Float, nullable=True)
+    provider: Mapped[str] = mapped_column(String(40), nullable=False, default="offline")
+    expires_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+
+
+class CopilotConversation(Base):
+    __tablename__ = "copilot_conversations"
+
+    id: Mapped[uuid.UUID] = mapped_column(GUID(), primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(GUID(), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    title: Mapped[str] = mapped_column(String(140), nullable=False)
+    mode: Mapped[str] = mapped_column(String(24), nullable=False, default="analyst")
+    language: Mapped[str] = mapped_column(String(16), nullable=False, default="en")
+    data_mode: Mapped[str] = mapped_column(String(16), nullable=False, default="demo")
+    context_type: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    context_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+
+    __table_args__ = (
+        CheckConstraint("mode IN ('beginner','analyst')", name="ck_copilot_mode"),
+        CheckConstraint("language IN ('en','hi','hinglish')", name="ck_copilot_lang"),
+        Index("idx_copilot_user_updated", "user_id", "updated_at"),
+    )
+
+
+class CopilotMessage(Base):
+    __tablename__ = "copilot_messages"
+
+    id: Mapped[uuid.UUID] = mapped_column(GUID(), primary_key=True, default=uuid.uuid4)
+    conversation_id: Mapped[uuid.UUID] = mapped_column(
+        GUID(), ForeignKey("copilot_conversations.id", ondelete="CASCADE"), nullable=False
+    )
+    role: Mapped[str] = mapped_column(String(16), nullable=False)
+    content_markdown: Mapped[str] = mapped_column(Text, nullable=False)
+    structured_json: Mapped[dict | None] = mapped_column(JSONBType(), nullable=True)
+    provider: Mapped[str] = mapped_column(String(40), nullable=False, default="deterministic")
+    model_name: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    latency_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+
+    __table_args__ = (CheckConstraint("role IN ('user','assistant')", name="ck_copilot_msg_role"),)
+
+
+class CopilotEvidence(Base):
+    __tablename__ = "copilot_evidence"
+
+    id: Mapped[uuid.UUID] = mapped_column(GUID(), primary_key=True, default=uuid.uuid4)
+    message_id: Mapped[uuid.UUID] = mapped_column(
+        GUID(), ForeignKey("copilot_messages.id", ondelete="CASCADE"), nullable=False
+    )
+    ref_type: Mapped[str] = mapped_column(String(24), nullable=False)
+    ref_id: Mapped[str] = mapped_column(String(80), nullable=False)
+    label: Mapped[str] = mapped_column(String(160), nullable=False)
+
+
+class CopilotFeedback(Base):
+    __tablename__ = "copilot_feedback"
+
+    id: Mapped[uuid.UUID] = mapped_column(GUID(), primary_key=True, default=uuid.uuid4)
+    message_id: Mapped[uuid.UUID] = mapped_column(
+        GUID(), ForeignKey("copilot_messages.id", ondelete="CASCADE"), nullable=False
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(GUID(), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    rating: Mapped[str] = mapped_column(String(16), nullable=False)
+    comment: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+
+    __table_args__ = (CheckConstraint("rating IN ('helpful','unhelpful')", name="ck_copilot_rating"),)
+
+
+class AIUsage(Base):
+    __tablename__ = "ai_usage"
+
+    id: Mapped[uuid.UUID] = mapped_column(GUID(), primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(GUID(), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    provider: Mapped[str] = mapped_column(String(40), nullable=False)
+    model_name: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    prompt_chars: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    response_chars: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    latency_ms: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    fallback_used: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+
+
+class Notification(Base):
+    __tablename__ = "notifications"
+
+    id: Mapped[uuid.UUID] = mapped_column(GUID(), primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID | None] = mapped_column(GUID(), ForeignKey("users.id", ondelete="CASCADE"), nullable=True)
+    ntype: Mapped[str] = mapped_column(String(64), nullable=False)
+    severity: Mapped[str] = mapped_column(String(24), nullable=False, default="info")
+    title: Mapped[str] = mapped_column(String(160), nullable=False)
+    summary: Mapped[str] = mapped_column(String(400), nullable=False)
+    target_type: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    target_id: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    data_mode: Mapped[str] = mapped_column(String(16), nullable=False, default="demo")
+    dedupe_key: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    read: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+
+    __table_args__ = (Index("idx_notifications_mode_time", "data_mode", "created_at"),)
+
+
+class NotificationPreference(Base):
+    __tablename__ = "notification_preferences"
+
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        GUID(), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    min_severity: Mapped[str] = mapped_column(String(24), nullable=False, default="medium")
+    browser_push: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    sound_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    cooldown_seconds: Mapped[int] = mapped_column(Integer, nullable=False, default=60)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+
+
+class SavedFilter(Base):
+    __tablename__ = "saved_filters"
+
+    id: Mapped[uuid.UUID] = mapped_column(GUID(), primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(GUID(), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    scope: Mapped[str] = mapped_column(String(32), nullable=False)
+    name: Mapped[str] = mapped_column(String(80), nullable=False)
+    filter_json: Mapped[dict] = mapped_column(JSONBType(), nullable=False, default=dict)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)

@@ -1,0 +1,1 @@
+"""SOCMind AI backend package."""

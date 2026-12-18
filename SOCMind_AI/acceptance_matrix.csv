@@ -1,0 +1,13 @@
+Feature,Week,Check,Evidence to collect,Result
+F01,12,T06 and login or logout,Show sign-in and revoked session plus denied admin request,Pending
+F02,5,T01 and T02,Import results and rejected row reports,Pending
+F03,6,T03 and T05,Original import ID and recovery trace with matching counts,Pending
+F04,7,T01 and T04,Sorted timestamps and evidence IDs including boundary examples,Pending
+F05,8,T01 and T08,Score breakdown and fallback tests,Pending
+F06,9,Reconcile every overview total with filtered queue,Four new alerts and two high or critical in the fresh rules-only example,Pending
+F07,12,T06 and T07,Role-checked claim plus note and resolution history,Pending
+F08,12,T07 and T09,Multi-alert case closure with a redacted report,Pending
+F09,16,Compare queues on locked test batches,Per-batch comparison and missed scenario count plus model card,Pending
+F10,17,T09,Phone recording and desktop keyboard walkthrough,Pending
+Operations,20,T10,Database restore and evidence link counts,Pending
+Performance,19,Run the capacity test on page 16,Hardware details plus run durations and queue latency,Pending

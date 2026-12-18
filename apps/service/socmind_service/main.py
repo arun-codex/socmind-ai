@@ -1,0 +1,85 @@
+"""FastAPI application entrypoint with request IDs, no-store headers, and sanitized errors."""
+
+from __future__ import annotations
+
+import uuid
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+
+from socmind_service.db import Base, get_engine, session_scope
+from socmind_service.routes import router
+from socmind_service.routes_phase3 import router_v3
+from socmind_service.security import get_request_id
+from socmind_service.seed import ensure_seed_data
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    engine = get_engine()
+    if engine.dialect.name == "sqlite":
+        Base.metadata.create_all(engine)
+    with session_scope() as db:
+        ensure_seed_data(db)
+    yield
+
+
+app = FastAPI(
+    title="SOCMind AI Service",
+    version="1.0.0",
+    docs_url="/api/v1/docs",
+    openapi_url="/api/v1/openapi.json",
+    lifespan=lifespan,
+)
+
+
+@app.middleware("http")
+async def security_and_request_id_middleware(request: Request, call_next):
+    rid = uuid.uuid4()
+    request.state.request_id = rid
+    response = await call_next(request)
+    response.headers["X-Request-ID"] = str(rid)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    if request.url.path.startswith("/api/v1"):
+        response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@app.exception_handler(HTTPException)
+async def http_exception_handler(request: Request, exc: HTTPException) -> JSONResponse:
+    rid = str(get_request_id(request))
+    if isinstance(exc.detail, dict) and "code" in exc.detail:
+        payload = dict(exc.detail)
+        payload.setdefault("request_id", rid)
+    else:
+        payload = {
+            "code": f"HTTP_{exc.status_code}",
+            "message": str(exc.detail),
+            "request_id": rid,
+        }
+    return JSONResponse(status_code=exc.status_code, content=payload, headers={"Cache-Control": "no-store"})
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_exception_handler(request: Request, exc: RequestValidationError) -> JSONResponse:
+    rid = str(get_request_id(request))
+    rows = [
+        {"field": ".".join(str(p) for p in err.get("loc", [])), "message": err.get("msg", "Invalid value")}
+        for err in exc.errors()[:20]
+    ]
+    return JSONResponse(
+        status_code=422,
+        content={
+            "code": "VALIDATION_ERROR",
+            "message": "Request validation failed.",
+            "request_id": rid,
+            "rows": rows,
+        },
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+app.include_router(router)
+app.include_router(router_v3)

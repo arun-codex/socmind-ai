@@ -1,0 +1,17 @@
+{
+  "name": "SOCMind AI",
+  "short_name": "SOCMind",
+  "description": "Security alert detection, risk prioritization and incident investigation platform.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f6f8fc",
+  "theme_color": "#2857e9",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

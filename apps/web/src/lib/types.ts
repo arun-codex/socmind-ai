@@ -1,0 +1,356 @@
+export type UserRole = "analyst" | "admin";
+export type DataMode = "demo" | "live";
+export type SeverityLevel = "critical" | "high" | "medium" | "low" | "informational";
+export type AlertState = "new" | "investigating" | "escalated" | "resolved" | "false_positive";
+export type IncidentState = "open" | "investigating" | "closed";
+export type ImportState = "queued" | "running" | "complete" | "failed";
+export type SourceStatus = "connected" | "connecting" | "disconnected" | "degraded" | "disabled" | "error";
+
+export interface User {
+  id: string;
+  handle: string;
+  role: UserRole;
+  active: boolean;
+}
+
+export interface SessionInfo {
+  user: User;
+  csrf_token: string;
+  expires_at: string;
+}
+
+export interface ImportJob {
+  id: string;
+  state: ImportState;
+  accepted: number;
+  attempts: number;
+  error_code: string | null;
+}
+
+export interface EventRecord {
+  event_ref: string;
+  occurred_at: string;
+  source_ip: string;
+  user_ref: string;
+  asset_ref: string;
+  outcome: "failure" | "success";
+}
+
+export interface LiveEventItem {
+  id: string;
+  event_ref: string;
+  occurred_at: string;
+  ingested_at: string;
+  source_ip: string;
+  dest_ip?: string | null;
+  src_port?: number | null;
+  dst_port?: number | null;
+  protocol?: string | null;
+  category: string;
+  action: string;
+  outcome: "failure" | "success";
+  user_ref: string;
+  asset_ref: string;
+  hostname_alias?: string | null;
+  severity: string;
+  country_code?: string | null;
+  rule_refs?: string[];
+  source_name?: string;
+  data_mode: DataMode;
+}
+
+export interface ScoreBreakdown {
+  strongest_rule: string;
+  strongest_points: number;
+  breadth_bonus: number;
+  asset_bonus: number;
+  volume_bonus: number;
+  ml_adjustment: number;
+}
+
+export interface AlertFacts {
+  failure_count?: number;
+  success_count?: number;
+  total_events?: number;
+  distinct_failed_accounts?: number;
+  max_account_failures?: number;
+  window_span_seconds?: number;
+  shortest_failure_gap_seconds?: number;
+  success_delay_seconds?: number;
+  first_event_at?: string;
+  last_event_at?: string;
+  r1_threshold_accounts?: string[];
+  mitre_attack?: string[];
+  score_breakdown?: ScoreBreakdown;
+  ml_status?: "rules_only" | "applied" | "fallback";
+  ml_reason?: string;
+  batch_group_count?: number;
+}
+
+export interface Alert {
+  id: string;
+  import_id: string | null;
+  source_id?: string | null;
+  data_mode?: DataMode;
+  country_code?: string | null;
+  window_start: string;
+  source_ip: string;
+  asset_ref: string;
+  rule_ids: string[];
+  rule_version: string;
+  rule_points: number;
+  risk: number;
+  severity: SeverityLevel;
+  model_version: string | null;
+  model_score: number | null;
+  facts: AlertFacts;
+  state: AlertState;
+  owner_id: string | null;
+  incident_id: string | null;
+  version: number;
+  disposition: string | null;
+}
+
+export interface Note {
+  id: string;
+  author_id: string;
+  body: string;
+  created_at: string;
+}
+
+export interface Incident {
+  id: string;
+  title: string;
+  owner_id: string;
+  state: IncidentState;
+  version: number;
+  resolution: string | null;
+  created_at: string;
+}
+
+export interface TimelineBucket {
+  timestamp: string;
+  failure: number;
+  success: number;
+  total: number;
+}
+
+export interface OverviewMetrics {
+  total_alerts: number;
+  open_high_critical: number;
+  open_incidents: number;
+  by_severity: Record<SeverityLevel, number>;
+  timeline: TimelineBucket[];
+}
+
+export interface RedactedReport {
+  case_ref: string;
+  generated_at: string;
+  state: IncidentState;
+  alert_count: number;
+  alerts: Array<{
+    window_start: string;
+    rule_ids: string[];
+    severity: SeverityLevel;
+    risk: number;
+    state: AlertState;
+  }>;
+}
+
+export interface AuditEntry {
+  id: string;
+  actor_id: string | null;
+  action: string;
+  target_type: string;
+  target_id: string;
+  occurred_at: string;
+  request_id: string;
+  outcome: string;
+  change_summary: Record<string, unknown>;
+}
+
+export interface MLStatus {
+  mode: "rules_only" | "hybrid" | "fallback";
+  configured: boolean;
+  available: boolean;
+  model_version: string | null;
+  feature_version: string;
+  artifact_sha256?: string;
+  reason: string | null;
+}
+
+export interface LogSource {
+  id: string;
+  name: string;
+  source_type: "csv_json" | "ingest_api" | "app_auth" | "linux_auth" | "web_access" | "firewall" | "synthetic";
+  data_mode: DataMode;
+  enabled: boolean;
+  status: SourceStatus;
+  config_json: Record<string, unknown>;
+  created_at: string;
+  updated_at: string;
+  health: {
+    last_event_at: string | null;
+    last_heartbeat_at: string | null;
+    events_received: number;
+    parsing_errors: number;
+    avg_latency_ms: number;
+    last_error: string | null;
+  };
+}
+
+export interface MonitoringStats {
+  data_mode: DataMode;
+  range: string;
+  kpis: {
+    events_per_second: number;
+    events_last_1m: number;
+    events_last_1h: number;
+    events_today: number;
+    active_alerts: number;
+    critical_alerts: number;
+    active_incidents: number;
+    connected_sources: number;
+    total_sources: number;
+    failed_ingestion: number;
+    avg_latency_ms: number;
+  };
+  charts: {
+    timeline: TimelineBucket[];
+    by_severity: Record<string, number>;
+    by_source: Array<{ name: string; count: number }>;
+    by_category: Array<{ name: string; count: number }>;
+    by_asset: Array<{ asset_ref: string; total: number; failures: number }>;
+    by_rule: Array<{ rule: string; count: number }>;
+  };
+}
+
+export interface ThreatMapMarker {
+  alert_id: string;
+  source_ip: string;
+  asset_ref: string;
+  severity: SeverityLevel;
+  risk: number;
+  state: AlertState;
+  rule_ids: string[];
+  window_start: string;
+  latitude: number;
+  longitude: number;
+  city: string | null;
+  country_code: string | null;
+  country_name: string | null;
+  region: string | null;
+  is_simulated: boolean;
+  provider: string;
+}
+
+export interface ThreatMapData {
+  data_mode: DataMode;
+  summary: {
+    geolocated_alerts: number;
+    countries_represented: number;
+    active_critical_alerts: number;
+    unique_source_ips: number;
+    unlocated_events: number;
+  };
+  markers: ThreatMapMarker[];
+  arcs: Array<{
+    id: string;
+    from: [number, number];
+    to: [number, number];
+    severity: SeverityLevel;
+    asset_ref: string;
+    is_simulated: boolean;
+  }>;
+  countries: Array<{
+    country_code: string;
+    country_name: string;
+    alerts: number;
+    critical: number;
+    max_risk: number;
+  }>;
+  by_asset: Array<{ asset_ref: string; count: number }>;
+  by_severity: Record<string, number>;
+}
+
+export interface CopilotStatus {
+  ai_enabled: boolean;
+  provider: string;
+  model: string;
+  allow_external_data: boolean;
+  disclosure: string;
+}
+
+export interface CopilotEvidenceRef {
+  ref_type: "alert" | "event" | "incident" | "rule";
+  ref_id: string;
+  label: string;
+}
+
+export interface CopilotMessage {
+  id: string;
+  role: "user" | "assistant";
+  content_markdown: string;
+  structured_json: Record<string, unknown> | null;
+  provider: string;
+  model_name: string | null;
+  latency_ms: number | null;
+  created_at: string;
+  evidence_refs: CopilotEvidenceRef[];
+}
+
+export interface CopilotConversation {
+  id: string;
+  title: string;
+  mode: "beginner" | "analyst";
+  language: "en" | "hi" | "hinglish";
+  data_mode: DataMode;
+  context_type: string | null;
+  context_id: string | null;
+  updated_at?: string;
+}
+
+export interface NotificationItem {
+  id: string;
+  ntype: string;
+  severity: string;
+  title: string;
+  summary: string;
+  target_type: string | null;
+  target_id: string | null;
+  read: boolean;
+  created_at: string;
+}
+
+export interface NotificationPrefs {
+  min_severity: "info" | "low" | "medium" | "high" | "critical";
+  browser_push: boolean;
+  sound_enabled: boolean;
+  cooldown_seconds: number;
+}
+
+export interface DemoSimulatorStatus {
+  status: "stopped" | "running" | "paused";
+  scenario: string;
+  seed: number;
+  frequency_eps: number;
+  duration_seconds: number;
+  region: string;
+  events_emitted: number;
+  alerts_triggered: number;
+  started_at: string | null;
+  remaining_seconds: number;
+  scenarios: Array<{ id: string; label: string; description: string }>;
+}
+
+export interface Paginated<T> {
+  items: T[];
+  next_cursor: string | null;
+}
+
+export interface ApiErrorPayload {
+  code: string;
+  message: string;
+  request_id?: string;
+  rows?: Array<{ row?: number; field?: string; message: string }>;
+}

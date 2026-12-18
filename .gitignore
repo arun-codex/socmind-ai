@@ -1,0 +1,29 @@
+# Environments & secrets
+.env
+.env.*
+!.env.example
+*.db
+*.db-*
+*.sqlite*
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+.pytest_cache/
+.mypy_cache/
+
+# Node / Next.js / Playwright
+node_modules/
+.next/
+out/
+npm-debug.log*
+*.tsbuildinfo
+test-results/
+playwright-report/
+blob-report/
+
+# OS
+.DS_Store
+Thumbs.db

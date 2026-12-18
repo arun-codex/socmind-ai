@@ -1,0 +1,115 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --bg: #f5f7fa;
+  --surface: #ffffff;
+  --elevated: #f9fafb;
+  --bar: rgba(255, 255, 255, 0.86);
+  --ink: #101828;
+  --secondary: #344054;
+  --muted: #667085;
+  --border: #e4e7ec;
+  --soft: #f2f4f7;
+  --primary: #2563eb;
+  --focus: #2563eb;
+  --tint: #eff4ff;
+  --pale: #f5f8ff;
+  --blue: #3b82f6;
+  --mint: #10b981;
+  --shadow: 0 1px 3px rgba(16, 24, 40, 0.05), 0 1px 2px rgba(16, 24, 40, 0.03);
+  --red: #f43f5e;
+  --amber: #d97706;
+  --orange: #f97316;
+  --success: #10b981;
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+  --bg: #090e18;
+  --surface: #111827;
+  --elevated: #182233;
+  --bar: rgba(17, 24, 39, 0.86);
+  --ink: #f1f5f9;
+  --secondary: #cbd5e1;
+  --muted: #94a3b8;
+  --border: #263244;
+  --soft: #182233;
+  --primary: #6d9fff;
+  --focus: #6d9fff;
+  --tint: #1b2d4f;
+  --pale: #152238;
+  --blue: #60a5fa;
+  --mint: #34d399;
+  --shadow: 0 2px 6px rgba(0, 0, 0, 0.35);
+  --red: #fb7185;
+  --amber: #fbbf24;
+  --orange: #fb923c;
+  --success: #34d399;
+  color-scheme: dark;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--font-inter), Inter, system-ui, -apple-system, sans-serif;
+  letter-spacing: -0.015em;
+  -webkit-font-smoothing: antialiased;
+  overflow-x: hidden;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.glass-panel {
+  background: var(--bar);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+}
+
+.segmented-gauge {
+  width: 52px;
+  height: 7px;
+  background: var(--border);
+  border-radius: 2px;
+  mask-image: repeating-linear-gradient(90deg, #000 0, #000 3.6px, transparent 3.6px, transparent 5.2px);
+  -webkit-mask-image: repeating-linear-gradient(90deg, #000 0, #000 3.6px, transparent 3.6px, transparent 5.2px);
+}
+
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+[tabindex]:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+@media print {
+  .no-print {
+    display: none !important;
+  }
+  body {
+    background: #ffffff !important;
+    color: #101828 !important;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

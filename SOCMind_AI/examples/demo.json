@@ -1,0 +1,346 @@
+[
+  {
+    "event_ref": "e10-01",
+    "occurred_at": "2026-12-01T09:00:05Z",
+    "source_ip": "192.0.2.10",
+    "user_ref": "u10",
+    "asset_ref": "payroll",
+    "outcome": "failure"
+  },
+  {
+    "event_ref": "e10-02",
+    "occurred_at": "2026-12-01T09:00:25Z",
+    "source_ip": "192.0.2.10",
+    "user_ref": "u10",
+    "asset_ref": "payroll",
+    "outcome": "failure"
+  },
+  {
+    "event_ref": "e10-03",
+    "occurred_at": "2026-12-01T09:00:45Z",
+    "source_ip": "192.0.2.10",
+    "user_ref": "u10",
+    "asset_ref": "payroll",
+    "outcome": "failure"
+  },
+  {
+    "event_ref": "e10-04",
+    "occurred_at": "2026-12-01T09:01:05Z",
+    "source_ip": "192.0.2.10",
+    "user_ref": "u10",
+    "asset_ref": "payroll",
+    "outcome": "failure"
+  },
+  {
+    "event_ref": "e10-05",
+    "occurred_at": "2026-12-01T09:01:25Z",
+    "source_ip": "192.0.2.10",
+    "user_ref": "u10",
+    "asset_ref": "payroll",
+    "outcome": "failure"
+  },
+  {
+    "event_ref": "e10-06",
+    "occurred_at": "2026-12-01T09:01:43Z",
+    "source_ip": "192.0.2.10",
+    "user_ref": "u10",
+    "asset_ref": "payroll",
+    "outcome": "success"
+  },
+  {
+    "event_ref": "e20-01",
+    "occurred_at": "2026-12-01T09:00:01Z",
+    "source_ip": "192.0.2.20",
+    "user_ref": "u20",
+    "asset_ref": "portal",
+    "outcome": "failure"
+  },
+  {
+    "event_ref": "e20-02",
+    "occurred_at": "2026-12-01T09:00:31Z",
+    "source_ip": "192.0.2.20",
+    "user_ref": "u20",
+    "asset_ref": "portal",
+    "outcome": "failure"
+  },
+  {
+    "event_ref": "e20-03",
+    "occurred_at": "2026-12-01T09:01:01Z",
+    "source_ip": "192.0.2.20",
+    "user_ref": "u20",
+    "asset_ref": "portal",
+    "outcome": "failure"
+  },
+  {
+    "event_ref": "e20-04",
+    "occurred_at": "2026-12-01T09:01:31Z",
+    "source_ip": "192.0.2.20",
+    "user_ref": "u20",
+    "asset_ref": "portal",
+    "outcome": "failure"
+  },
+  {
+    "event_ref": "e20-05",
+    "occurred_at": "2026-12-01T09:02:01Z",
+    "source_ip": "192.0.2.20",
+    "user_ref": "u20",
+    "asset_ref": "portal",
+    "outcome": "failure"
+  },
+  {
+    "event_ref": "e30-01",
+    "occurred_at": "2026-12-01T09:00:02Z",
+    "source_ip": "192.0.2.30",
+    "user_ref": "a",
+    "asset_ref": "portal",
+    "outcome": "failure"
+  },
+  {
+    "event_ref": "e30-02",
+    "occurred_at": "2026-12-01T09:00:10Z",
+    "source_ip": "192.0.2.30",
+    "user_ref": "b",
+    "asset_ref": "portal",
+    "outcome": "failure"
+  },
+  {
+    "event_ref": "e30-03",
+    "occurred_at": "2026-12-01T09:00:20Z",
+    "source_ip": "192.0.2.30",
+    "user_ref": "c",
+    "asset_ref": "portal",
+    "outcome": "failure"
+  },
+  {
+    "event_ref": "e30-04",
+    "occurred_at": "2026-12-01T09:00:30Z",
+    "source_ip": "192.0.2.30",
+    "user_ref": "d",
+    "asset_ref": "portal",
+    "outcome": "failure"
+  },
+  {
+    "event_ref": "e30-05",
+    "occurred_at": "2026-12-01T09:00:40Z",
+    "source_ip": "192.0.2.30",
+    "user_ref": "e",
+    "asset_ref": "portal",
+    "outcome": "failure"
+  },
+  {
+    "event_ref": "e40-01",
+    "occurred_at": "2026-12-01T09:00:01Z",
+    "source_ip": "192.0.2.40",
+    "user_ref": "a",
+    "asset_ref": "payroll",
+    "outcome": "failure"
+  },
+  {
+    "event_ref": "e40-02",
+    "occurred_at": "2026-12-01T09:00:02Z",
+    "source_ip": "192.0.2.40",
+    "user_ref": "a",
+    "asset_ref": "payroll",
+    "outcome": "failure"
+  },
+  {
+    "event_ref": "e40-03",
+    "occurred_at": "2026-12-01T09:00:03Z",
+    "source_ip": "192.0.2.40",
+    "user_ref": "a",
+    "asset_ref": "payroll",
+    "outcome": "failure"
+  },
+  {
+    "event_ref": "e40-04",
+    "occurred_at": "2026-12-01T09:00:04Z",
+    "source_ip": "192.0.2.40",
+    "user_ref": "a",
+    "asset_ref": "payroll",
+    "outcome": "failure"
+  },
+  {
+    "event_ref": "e40-05",
+    "occurred_at": "2026-12-01T09:00:05Z",
+    "source_ip": "192.0.2.40",
+    "user_ref": "a",
+    "asset_ref": "payroll",
+    "outcome": "failure"
+  },
+  {
+    "event_ref": "e40-06",
+    "occurred_at": "2026-12-01T09:00:06Z",
+    "source_ip": "192.0.2.40",
+    "user_ref": "a",
+    "asset_ref": "payroll",
+    "outcome": "failure"
+  },
+  {
+    "event_ref": "e40-07",
+    "occurred_at": "2026-12-01T09:00:07Z",
+    "source_ip": "192.0.2.40",
+    "user_ref": "b",
+    "asset_ref": "payroll",
+    "outcome": "failure"
+  },
+  {
+    "event_ref": "e40-08",
+    "occurred_at": "2026-12-01T09:00:08Z",
+    "source_ip": "192.0.2.40",
+    "user_ref": "c",
+    "asset_ref": "payroll",
+    "outcome": "failure"
+  },
+  {
+    "event_ref": "e40-09",
+    "occurred_at": "2026-12-01T09:00:09Z",
+    "source_ip": "192.0.2.40",
+    "user_ref": "d",
+    "asset_ref": "payroll",
+    "outcome": "failure"
+  },
+  {
+    "event_ref": "e40-10",
+    "occurred_at": "2026-12-01T09:00:10Z",
+    "source_ip": "192.0.2.40",
+    "user_ref": "e",
+    "asset_ref": "payroll",
+    "outcome": "failure"
+  },
+  {
+    "event_ref": "e40-11",
+    "occurred_at": "2026-12-01T09:00:11Z",
+    "source_ip": "192.0.2.40",
+    "user_ref": "a",
+    "asset_ref": "payroll",
+    "outcome": "success"
+  },
+  {
+    "event_ref": "e50-01",
+    "occurred_at": "2026-12-01T09:00:01Z",
+    "source_ip": "192.0.2.50",
+    "user_ref": "u50",
+    "asset_ref": "portal",
+    "outcome": "failure"
+  },
+  {
+    "event_ref": "e50-02",
+    "occurred_at": "2026-12-01T09:00:02Z",
+    "source_ip": "192.0.2.50",
+    "user_ref": "u50",
+    "asset_ref": "portal",
+    "outcome": "failure"
+  },
+  {
+    "event_ref": "e50-03",
+    "occurred_at": "2026-12-01T09:00:03Z",
+    "source_ip": "192.0.2.50",
+    "user_ref": "u50",
+    "asset_ref": "portal",
+    "outcome": "failure"
+  },
+  {
+    "event_ref": "e50-04",
+    "occurred_at": "2026-12-01T09:00:04Z",
+    "source_ip": "192.0.2.50",
+    "user_ref": "u50",
+    "asset_ref": "portal",
+    "outcome": "failure"
+  },
+  {
+    "event_ref": "e50-05",
+    "occurred_at": "2026-12-01T09:00:05Z",
+    "source_ip": "192.0.2.50",
+    "user_ref": "u50",
+    "asset_ref": "portal",
+    "outcome": "success"
+  },
+  {
+    "event_ref": "e60-01",
+    "occurred_at": "2026-12-01T09:04:30Z",
+    "source_ip": "192.0.2.60",
+    "user_ref": "u60",
+    "asset_ref": "portal",
+    "outcome": "failure"
+  },
+  {
+    "event_ref": "e60-02",
+    "occurred_at": "2026-12-01T09:04:40Z",
+    "source_ip": "192.0.2.60",
+    "user_ref": "u60",
+    "asset_ref": "portal",
+    "outcome": "failure"
+  },
+  {
+    "event_ref": "e60-03",
+    "occurred_at": "2026-12-01T09:04:50Z",
+    "source_ip": "192.0.2.60",
+    "user_ref": "u60",
+    "asset_ref": "portal",
+    "outcome": "failure"
+  },
+  {
+    "event_ref": "e60-04",
+    "occurred_at": "2026-12-01T09:05:00Z",
+    "source_ip": "192.0.2.60",
+    "user_ref": "u60",
+    "asset_ref": "portal",
+    "outcome": "failure"
+  },
+  {
+    "event_ref": "e60-05",
+    "occurred_at": "2026-12-01T09:05:10Z",
+    "source_ip": "192.0.2.60",
+    "user_ref": "u60",
+    "asset_ref": "portal",
+    "outcome": "failure"
+  },
+  {
+    "event_ref": "e70-01",
+    "occurred_at": "2026-12-01T09:00:12Z",
+    "source_ip": "192.0.2.70",
+    "user_ref": "u70",
+    "asset_ref": "portal",
+    "outcome": "success"
+  },
+  {
+    "event_ref": "e80-01",
+    "occurred_at": "2026-12-01T09:00:00Z",
+    "source_ip": "192.0.2.80",
+    "user_ref": "u80",
+    "asset_ref": "portal",
+    "outcome": "failure"
+  },
+  {
+    "event_ref": "e80-02",
+    "occurred_at": "2026-12-01T09:00:30Z",
+    "source_ip": "192.0.2.80",
+    "user_ref": "u80",
+    "asset_ref": "portal",
+    "outcome": "failure"
+  },
+  {
+    "event_ref": "e80-03",
+    "occurred_at": "2026-12-01T09:01:00Z",
+    "source_ip": "192.0.2.80",
+    "user_ref": "u80",
+    "asset_ref": "portal",
+    "outcome": "failure"
+  },
+  {
+    "event_ref": "e80-04",
+    "occurred_at": "2026-12-01T09:01:30Z",
+    "source_ip": "192.0.2.80",
+    "user_ref": "u80",
+    "asset_ref": "portal",
+    "outcome": "failure"
+  },
+  {
+    "event_ref": "e80-05",
+    "occurred_at": "2026-12-01T09:02:01Z",
+    "source_ip": "192.0.2.80",
+    "user_ref": "u80",
+    "asset_ref": "portal",
+    "outcome": "failure"
+  }
+]
