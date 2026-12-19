@@ -3,23 +3,25 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { RefreshCw, Server, ShieldAlert } from "lucide-react";
 import { api } from "@/lib/api";
-import type { InfraAsset, InfraMetricPoint } from "@/lib/types";
+import type { InfraAsset } from "@/lib/types";
 import { useSocStore } from "@/store/use-soc-store";
+import { useInfraStream } from "@/components/infra/use-infra-stream";
+import { MetricSeriesChart, type SeriesPoint } from "@/components/infra/metric-series-chart";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { EmptyState } from "@/components/ui/empty-state";
 
-function latestValue(metrics: InfraMetricPoint[], name: string): string {
-  const matches = metrics.filter((m) => m.metric_name === name);
-  if (!matches.length) return "No data";
-  const last = matches[matches.length - 1];
-  return `${last.metric_value.toFixed(1)}${last.unit}`;
+interface ServerCharts {
+  cpu: SeriesPoint[];
+  mem: SeriesPoint[];
+  disk: SeriesPoint[];
 }
 
 export default function CloudServersPage() {
   const { dataMode } = useSocStore();
+  const [hours, setHours] = useState(24);
   const [servers, setServers] = useState<InfraAsset[]>([]);
-  const [metricsByAsset, setMetricsByAsset] = useState<Record<string, InfraMetricPoint[]>>({});
+  const [charts, setCharts] = useState<Record<string, ServerCharts>>({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -27,26 +29,36 @@ export default function CloudServersPage() {
     setLoading(true);
     setError(null);
     try {
-      const [assetsRes, metricsRes] = await Promise.all([
-        api.listInfraAssets({ asset_type: "vm", data_mode: dataMode }),
-        api.queryInfraMetrics({ hours: 24, data_mode: dataMode }),
-      ]);
+      const assetsRes = await api.listInfraAssets({ asset_type: "vm", data_mode: dataMode });
       setServers(assetsRes.items);
-      const grouped: Record<string, InfraMetricPoint[]> = {};
-      for (const m of metricsRes.items) {
-        (grouped[m.asset_id] ||= []).push(m);
-      }
-      setMetricsByAsset(grouped);
+      const bucket = hours <= 6 ? 1 : hours <= 24 ? 5 : 30;
+      const entries = await Promise.all(
+        assetsRes.items.map(async (vm) => {
+          const [cpu, mem, disk] = await Promise.all([
+            api.getMetricSeries({ asset_id: vm.id, metric_name: "cpu_percent", hours, bucket_minutes: bucket, data_mode: dataMode }),
+            api.getMetricSeries({ asset_id: vm.id, metric_name: "memory_percent", hours, bucket_minutes: bucket, data_mode: dataMode }),
+            api.getMetricSeries({ asset_id: vm.id, metric_name: "disk_percent", hours, bucket_minutes: bucket, data_mode: dataMode }),
+          ]);
+          return [vm.id, { cpu: cpu.points, mem: mem.points, disk: disk.points }] as const;
+        })
+      );
+      setCharts(Object.fromEntries(entries));
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load cloud servers.");
     } finally {
       setLoading(false);
     }
-  }, [dataMode]);
+  }, [dataMode, hours]);
 
   useEffect(() => {
     void load();
   }, [load]);
+
+  const stream = useInfraStream(() => {
+    void load();
+  });
+
+  const isStale = (iso: string | null) => !iso || Date.now() - new Date(iso).getTime() > 5 * 60 * 1000;
 
   return (
     <div className="space-y-6">
@@ -56,13 +68,29 @@ export default function CloudServersPage() {
             <Server className="h-5 w-5 text-primary" /> Cloud Servers
           </h1>
           <p className="text-sm text-muted">
-            Live CPU, RAM, disk, load, and network metrics reported by the SOCMind Collector ({dataMode} mode).
-            Real infrastructure telemetry is never sent to Gemini.
+            Live CPU, RAM, and disk metrics ({dataMode} mode) · SSE:{" "}
+            <strong className={stream.status === "connected" ? "text-emerald-500" : "text-amber-500"}>
+              {stream.status}
+            </strong>
+            . Real infrastructure telemetry is never sent to Gemini.
           </p>
         </div>
-        <Button variant="default" onClick={() => void load()} disabled={loading}>
-          <RefreshCw className={`h-4 w-4 mr-1.5 ${loading ? "animate-spin" : ""}`} /> Refresh
-        </Button>
+        <div className="flex items-center gap-2">
+          <select
+            value={hours}
+            onChange={(e) => setHours(Number(e.target.value))}
+            className="rounded-lg border border-border bg-bg px-2.5 py-1.5 text-sm"
+            aria-label="Time range"
+          >
+            <option value={1}>Last 1h</option>
+            <option value={6}>Last 6h</option>
+            <option value={24}>Last 24h</option>
+            <option value={168}>Last 7d</option>
+          </select>
+          <Button variant="default" onClick={() => void load()} disabled={loading}>
+            <RefreshCw className={`h-4 w-4 mr-1.5 ${loading ? "animate-spin" : ""}`} /> Refresh
+          </Button>
+        </div>
       </div>
 
       {error && (
@@ -78,40 +106,35 @@ export default function CloudServersPage() {
           description="Register your Azure VM under System → Integrations and start collector/socmind_collector.py with a per-collector token to stream real telemetry."
         />
       ) : (
-        <div className="grid gap-4 md:grid-cols-2">
+        <div className="space-y-4">
           {servers.map((vm) => {
-            const ms = metricsByAsset[vm.id] || [];
+            const c = charts[vm.id] || { cpu: [], mem: [], disk: [] };
+            const stale = isStale(vm.last_seen_at);
             return (
-              <Card key={vm.id} className="p-5 space-y-3">
-                <div className="flex items-start justify-between gap-3">
+              <Card key={vm.id} className="p-5 space-y-4">
+                <div className="flex flex-wrap items-start justify-between gap-3">
                   <div>
                     <h2 className="font-semibold text-base">{vm.name}</h2>
-                    <p className="text-xs text-muted">{vm.target} · {vm.environment}</p>
+                    <p className="text-xs text-muted">
+                      {vm.target} · {vm.environment} · Last seen:{" "}
+                      {vm.last_seen_at ? new Date(vm.last_seen_at).toLocaleString() : "Waiting for heartbeat"}
+                    </p>
                   </div>
-                  <span className="text-xs font-semibold uppercase px-2.5 py-1 rounded-full border border-border">
-                    {vm.status}
-                  </span>
-                </div>
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-sm">
-                  <div className="rounded-lg border border-border bg-bg/60 p-2.5">
-                    <div className="text-[11px] text-muted">CPU</div>
-                    <div className="font-semibold tabular-nums">{latestValue(ms, "cpu_percent")}</div>
-                  </div>
-                  <div className="rounded-lg border border-border bg-bg/60 p-2.5">
-                    <div className="text-[11px] text-muted">RAM</div>
-                    <div className="font-semibold tabular-nums">{latestValue(ms, "memory_percent")}</div>
-                  </div>
-                  <div className="rounded-lg border border-border bg-bg/60 p-2.5">
-                    <div className="text-[11px] text-muted">Disk</div>
-                    <div className="font-semibold tabular-nums">{latestValue(ms, "disk_percent")}</div>
-                  </div>
-                  <div className="rounded-lg border border-border bg-bg/60 p-2.5">
-                    <div className="text-[11px] text-muted">Load 1m</div>
-                    <div className="font-semibold tabular-nums">{latestValue(ms, "load_1m")}</div>
+                  <div className="flex items-center gap-2">
+                    {stale && (
+                      <span className="text-xs px-2.5 py-1 rounded-full border border-amber-500/40 bg-amber-500/10 text-amber-500 font-medium">
+                        Stale / Disconnected
+                      </span>
+                    )}
+                    <span className="text-xs font-semibold uppercase px-2.5 py-1 rounded-full border border-border">
+                      {vm.status}
+                    </span>
                   </div>
                 </div>
-                <div className="text-xs text-muted">
-                  Last seen: {vm.last_seen_at ? new Date(vm.last_seen_at).toLocaleString() : "Waiting for collector heartbeat"}
+                <div className="grid gap-3 md:grid-cols-3">
+                  <MetricSeriesChart title="CPU" unit="%" points={c.cpu} color="#3b82f6" />
+                  <MetricSeriesChart title="RAM" unit="%" points={c.mem} color="#10b981" />
+                  <MetricSeriesChart title="Disk" unit="%" points={c.disk} color="#f59e0b" />
                 </div>
               </Card>
             );

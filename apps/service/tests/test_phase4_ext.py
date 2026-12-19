@@ -18,6 +18,7 @@ from socmind_service.config import get_settings
 from socmind_service.db import Base, configure_database, get_engine, session_scope
 from socmind_service.main import app
 from socmind_service.models import InfraMetric
+from socmind_service.security import rate_limiter
 from socmind_service.seed import ensure_seed_data
 
 
@@ -37,6 +38,7 @@ def ext_client(tmp_path: Path):
     os.environ["GITHUB_TOKEN"] = ""
     os.environ["GITHUB_WEBHOOK_SECRET"] = "whsec_test_secret_12345"
     get_settings.cache_clear()
+    rate_limiter.reset()
     configure_database(f"sqlite:///{db_file}")
 
     Base.metadata.create_all(get_engine())
@@ -210,5 +212,59 @@ def test_parse_ip_neigh_helper():
         assert len(parsed) == 1
         assert parsed[0]["ip_address"] == "192.168.1.1"
         assert parsed[0]["mac_address"] == "aa:bb:cc:dd:ee:ff"
+    finally:
+        sys.path.remove(str(collector_dir))
+
+
+def test_website_checks_history_and_unified_timeline(ext_client: TestClient):
+    headers = _admin_headers(ext_client)
+    site_id = ext_client.post(
+        "/api/v1/infra/assets",
+        headers=headers,
+        json={"name": "arunx.xyz", "asset_type": "website", "target": "https://arunx.xyz"},
+    ).json()["id"]
+    token = ext_client.post(
+        "/api/v1/infra/collectors",
+        headers=headers,
+        json={"name": "probe-col", "collector_type": "website_probe", "asset_id": site_id},
+    ).json()["token"]
+    now = datetime.now(timezone.utc)
+    r = ext_client.post(
+        "/api/v1/infra/ingest/website-check",
+        headers={"X-Collector-Token": token},
+        json={
+            "asset_id": site_id,
+            "checked_at": now.isoformat(),
+            "url": "https://arunx.xyz",
+            "is_up": True,
+            "status_code": 200,
+            "response_time_ms": 112,
+            "tls_days_remaining": 64,
+            "idempotency_key": f"wc-{uuid.uuid4().hex}",
+        },
+    )
+    assert r.status_code == 200 and r.json()["accepted"] == 1
+
+    chks = ext_client.get(f"/api/v1/infra/websites/{site_id}/checks?hours=24")
+    assert chks.status_code == 200 and chks.json()["total"] == 1
+    assert chks.json()["items"][0]["response_time_ms"] == 112
+
+    tl = ext_client.get("/api/v1/infra/timeline?data_mode=live")
+    assert tl.status_code == 200 and tl.json()["total"] >= 1
+    assert any(i["kind"] == "website_check" for i in tl.json()["items"])
+
+
+def test_linux_auth_events_parser():
+    collector_dir = Path(__file__).resolve().parents[3] / "collector"
+    sys.path.insert(0, str(collector_dir))
+    try:
+        import linux_auth_events as lae
+
+        ev1 = lae.parse_auth_line("vm-1", "Dec 19 sshd[12]: Failed password for invalid user bob from 203.0.113.5 port 22")
+        assert ev1 and ev1["event_type"] == "ssh_auth_failure" and ev1["source_ip"] == "203.0.113.5"
+        ev2 = lae.parse_auth_line("vm-1", "Dec 19 kernel: [UFW BLOCK] IN=eth0 SRC=198.51.100.8 DST=10.0.0.1")
+        assert ev2 and ev2["event_type"] == "ufw_block" and ev2["source_ip"] == "198.51.100.8"
+        ev3 = lae.parse_auth_line("vm-1", "Dec 19 sudo:   arun : TTY=pts/0 ; PWD=/home/arun")
+        assert ev3 and ev3["event_type"] == "sudo_command" and ev3["username"] == "arun"
     finally:
         sys.path.remove(str(collector_dir))

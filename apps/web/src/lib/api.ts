@@ -717,4 +717,54 @@ export const api = {
       `/infra/github/repos/${assetId}/sync`,
       { method: "POST" }
     ),
+  getMetricSeries: (params: {
+    asset_id: string;
+    metric_name: string;
+    hours?: number;
+    bucket_minutes?: number;
+    data_mode?: DataMode;
+  }) => {
+    const qs = new URLSearchParams({
+      asset_id: params.asset_id,
+      metric_name: params.metric_name,
+      hours: String(params.hours ?? 24),
+      bucket_minutes: String(params.bucket_minutes ?? 5),
+      data_mode: params.data_mode ?? "live",
+    });
+    return request<{
+      asset_id: string;
+      metric_name: string;
+      unit: string;
+      points: Array<{ timestamp: string; avg: number; min: number; max: number; samples: number }>;
+    }>(`/infra/metrics/series?${qs.toString()}`);
+  },
+  listWebsiteChecks: (assetId: string, hours = 24) =>
+    request<{
+      asset_id: string;
+      items: Array<{
+        checked_at: string;
+        is_up: boolean;
+        status_code: number | null;
+        response_time_ms: number | null;
+        tls_days_remaining: number | null;
+        error_message: string | null;
+      }>;
+      total: number;
+    }>(`/infra/websites/${assetId}/checks?hours=${hours}`),
+  getInfraTimeline: (data_mode: DataMode = "live", limit = 40) =>
+    request<{
+      items: Array<{
+        id: string;
+        kind: string;
+        severity: string;
+        title: string;
+        summary: string;
+        asset_name: string;
+        asset_type: string;
+        status: string;
+        timestamp: string;
+      }>;
+      total: number;
+      data_mode: DataMode;
+    }>(`/infra/timeline?data_mode=${data_mode}&limit=${limit}`),
 };

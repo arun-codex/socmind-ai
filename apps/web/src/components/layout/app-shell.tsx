@@ -201,6 +201,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     {
       title: "Command Center",
       items: [
+        { href: "/infrastructure/command-center", label: "Command Center", icon: Gauge },
         { href: "/", label: "Overview", icon: LayoutDashboard },
         { href: "/monitoring", label: "Live Monitoring", icon: Radio },
         { href: "/alerts", label: "Security Alerts", icon: ShieldAlert, count: openAlerts.length },

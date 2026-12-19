@@ -16,6 +16,7 @@ from socmind_service.config import get_settings
 from socmind_service.db import Base, configure_database, get_engine, session_scope
 from socmind_service.main import app
 from socmind_service.models import Alert, Event
+from socmind_service.security import rate_limiter
 from socmind_service.seed import ensure_seed_data
 
 
@@ -35,6 +36,7 @@ def infra_client(tmp_path: Path):
     os.environ["SEED_ADMIN_HANDLE"] = "admin"
     os.environ["SEED_ADMIN_PASSWORD"] = "AdminStrong!Pass99"
     get_settings.cache_clear()
+    rate_limiter.reset()
     configure_database(f"sqlite:///{db_file}")
 
     engine = get_engine()

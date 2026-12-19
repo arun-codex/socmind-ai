@@ -552,3 +552,119 @@ def metrics_series(
         for b, vals in sorted(buckets.items())
     ]
     return {"asset_id": str(asset_id), "metric_name": metric_name, "unit": unit, "points": series}
+
+
+@router_infra_ext.get("/websites/{asset_id}/checks")
+def list_website_checks(
+    asset_id: uuid.UUID,
+    hours: int = Query(default=24, ge=1, le=720),
+    limit: int = Query(default=120, ge=1, le=500),
+    _ctx: AuthContext = Depends(require_staff),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    from socmind_service.models import WebsiteCheck
+
+    since = _utcnow() - timedelta(hours=hours)
+    rows = db.scalars(
+        select(WebsiteCheck)
+        .where(WebsiteCheck.asset_id == asset_id, WebsiteCheck.checked_at >= since)
+        .order_by(WebsiteCheck.checked_at.asc())
+        .limit(limit)
+    ).all()
+    return {
+        "asset_id": str(asset_id),
+        "items": [
+            {
+                "checked_at": r.checked_at.isoformat(),
+                "is_up": r.is_up,
+                "status_code": r.status_code,
+                "response_time_ms": r.response_time_ms,
+                "tls_days_remaining": r.tls_days_remaining,
+                "error_message": r.error_message,
+            }
+            for r in rows
+        ],
+        "total": len(rows),
+    }
+
+
+@router_infra_ext.get("/timeline")
+def unified_infra_timeline(
+    data_mode: DataMode = Query(default="live"),
+    limit: int = Query(default=50, ge=1, le=200),
+    _ctx: AuthContext = Depends(require_staff),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    from socmind_service.models import InfraIncident, WebsiteCheck
+
+    events: list[dict[str, Any]] = []
+    assets = {a.id: a for a in db.scalars(select(InfraAsset).where(InfraAsset.data_mode == data_mode)).all()}
+    if not assets:
+        return {"items": [], "total": 0, "data_mode": data_mode}
+    asset_ids = list(assets.keys())
+
+    for inc in db.scalars(
+        select(InfraIncident)
+        .where(InfraIncident.asset_id.in_(asset_ids))
+        .order_by(desc(InfraIncident.opened_at))
+        .limit(limit)
+    ).all():
+        a = assets.get(inc.asset_id)
+        events.append(
+            {
+                "id": f"inc-{inc.id}",
+                "kind": "incident",
+                "severity": inc.severity,
+                "title": inc.title,
+                "summary": inc.summary,
+                "asset_name": a.name if a else str(inc.asset_id),
+                "asset_type": a.asset_type if a else "unknown",
+                "status": inc.status,
+                "timestamp": inc.opened_at.isoformat(),
+            }
+        )
+
+    for ev in db.scalars(
+        select(EndpointSecurityEvent)
+        .where(EndpointSecurityEvent.asset_id.in_(asset_ids))
+        .order_by(desc(EndpointSecurityEvent.recorded_at))
+        .limit(limit)
+    ).all():
+        a = assets.get(ev.asset_id)
+        events.append(
+            {
+                "id": f"ep-{ev.id}",
+                "kind": "endpoint_event",
+                "severity": ev.severity,
+                "title": ev.event_type,
+                "summary": ev.summary,
+                "asset_name": a.name if a else str(ev.asset_id),
+                "asset_type": a.asset_type if a else "endpoint",
+                "status": "recorded",
+                "timestamp": ev.recorded_at.isoformat(),
+            }
+        )
+
+    for chk in db.scalars(
+        select(WebsiteCheck)
+        .where(WebsiteCheck.asset_id.in_(asset_ids))
+        .order_by(desc(WebsiteCheck.checked_at))
+        .limit(min(limit, 30))
+    ).all():
+        a = assets.get(chk.asset_id)
+        events.append(
+            {
+                "id": f"web-{chk.id}",
+                "kind": "website_check",
+                "severity": "info" if chk.is_up else "high",
+                "title": f"{'UP' if chk.is_up else 'DOWN'}: {a.name if a else chk.url}",
+                "summary": f"HTTP {chk.status_code if chk.status_code is not None else 'ERR'} · {chk.response_time_ms or 0} ms",
+                "asset_name": a.name if a else chk.url,
+                "asset_type": "website",
+                "status": "ok" if chk.is_up else "down",
+                "timestamp": chk.checked_at.isoformat(),
+            }
+        )
+
+    events.sort(key=lambda x: x["timestamp"], reverse=True)
+    return {"items": events[:limit], "total": len(events[:limit]), "data_mode": data_mode}
