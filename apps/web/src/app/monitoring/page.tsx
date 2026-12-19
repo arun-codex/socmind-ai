@@ -56,7 +56,10 @@ export default function MonitoringPage() {
 
   const [range, setRange] = useState<string>("1h");
   const [stats, setStats] = useState<MonitoringStats | null>(null);
-  const [connStatus, setConnStatus] = useState<"connecting" | "connected" | "reconnecting">("connecting");
+  const [connStatus, setConnStatus] = useState<"connecting" | "connected" | "reconnecting" | "catching_up" | "offline">("connecting");
+  const [pendingWhilePaused, setPendingWhilePaused] = useState(0);
+  const [lastUpdatedAt, setLastUpdatedAt] = useState<Date | null>(null);
+  const [isBrowserOffline, setIsBrowserOffline] = useState(false);
   const [search, setSearch] = useState("");
   const [outcomeFilter, setOutcomeFilter] = useState<"" | "failure" | "success">("");
   const [categoryFilter, setCategoryFilter] = useState("");
@@ -76,10 +79,27 @@ export default function MonitoringPage() {
       setStats(st);
       setLiveEvents(evs.items);
       setSavedFilters(sf.items);
+      setLastUpdatedAt(new Date());
+      setPendingWhilePaused(0);
     } catch {
       // ignore transient poll error
     }
   }, [dataMode, range, setLiveEvents]);
+
+  useEffect(() => {
+    const syncOnline = () => {
+      const offline = !navigator.onLine;
+      setIsBrowserOffline(offline);
+      if (offline) setConnStatus("offline");
+    };
+    syncOnline();
+    window.addEventListener("online", syncOnline);
+    window.addEventListener("offline", syncOnline);
+    return () => {
+      window.removeEventListener("online", syncOnline);
+      window.removeEventListener("offline", syncOnline);
+    };
+  }, []);
 
   useEffect(() => {
     void loadSnapshot();
@@ -100,14 +120,29 @@ export default function MonitoringPage() {
         setConnStatus("connected");
         retryMs = 1000;
       });
+      es.addEventListener("resync", () => {
+        setConnStatus("catching_up");
+        void loadSnapshot().finally(() => {
+          if (!stopped && navigator.onLine) setConnStatus("connected");
+        });
+      });
       es.addEventListener("security_event", (evt) => {
-        if (useSocStore.getState().streamPaused) return;
+        if (useSocStore.getState().streamPaused) {
+          setPendingWhilePaused((c) => c + 1);
+          return;
+        }
         try {
           const parsed = JSON.parse((evt as MessageEvent).data) as LiveEventItem;
           pushLiveEvent(parsed);
+          setLastUpdatedAt(new Date());
         } catch {
           // ignore malformed event frame
         }
+      });
+      es.addEventListener("session_closed", () => {
+        stopped = true;
+        es?.close();
+        setConnStatus("reconnecting");
       });
       es.onerror = () => {
         es?.close();
@@ -131,7 +166,7 @@ export default function MonitoringPage() {
       if (timer) clearTimeout(timer);
       clearInterval(statsPoll);
     };
-  }, [dataMode, range, pushLiveEvent]);
+  }, [dataMode, range, pushLiveEvent, loadSnapshot]);
 
   const filteredEvents = liveEvents.filter((ev) => {
     if (outcomeFilter && ev.outcome !== outcomeFilter) return false;
@@ -185,18 +220,33 @@ export default function MonitoringPage() {
               Real-time monitoring
             </h1>
             <span
+              role="status"
+              aria-live="polite"
               className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[0.75rem] font-semibold border ${
-                connStatus === "connected"
-                  ? "bg-success/10 text-success border-success/30"
-                  : "bg-amber/10 text-amber border-amber/30"
+                isBrowserOffline || connStatus === "offline"
+                  ? "bg-danger/10 text-danger border-danger/30"
+                  : streamPaused
+                    ? "bg-soft text-secondary border-border"
+                    : connStatus === "connected"
+                      ? "bg-success/10 text-success border-success/30"
+                      : "bg-amber/10 text-amber border-amber/30"
               }`}
             >
               <Radio className="h-3 w-3" />
-              SSE: {titleCase(connStatus)}
+              {isBrowserOffline || connStatus === "offline"
+                ? "Offline"
+                : streamPaused
+                  ? `Paused${pendingWhilePaused > 0 ? ` (+${pendingWhilePaused} new)` : ""}`
+                  : `SSE: ${titleCase(connStatus.replace("_", " "))}`}
             </span>
             <span className="px-2.5 py-0.5 rounded-full text-[0.75rem] font-semibold bg-soft border border-border text-secondary">
               {dataMode === "demo" ? "Demo Mode (Simulated)" : "Live Mode"}
             </span>
+            {lastUpdatedAt && (
+              <span className="text-[0.74rem] text-muted tabular-nums">
+                Updated {lastUpdatedAt.toISOString().slice(11, 19)} UTC
+              </span>
+            )}
           </div>
           <p className="text-[0.86rem] text-muted mt-1">
             Streaming event pipeline, bounded browser buffer (200 rows), and continuous correlation metrics.
@@ -220,7 +270,11 @@ export default function MonitoringPage() {
           <Button
             variant={streamPaused ? "primary" : "default"}
             size="sm"
-            onClick={() => setStreamPaused(!streamPaused)}
+            onClick={() => {
+              const resuming = streamPaused;
+              setStreamPaused(!streamPaused);
+              if (resuming) void loadSnapshot();
+            }}
           >
             {streamPaused ? <Play className="h-3.5 w-3.5" /> : <Pause className="h-3.5 w-3.5" />}
             {streamPaused ? "Resume display" : "Pause display"}
@@ -463,6 +517,7 @@ export default function MonitoringPage() {
                 filteredEvents.map((ev) => (
                   <React.Fragment key={ev.id}>
                     <tr
+                      data-event-ref={ev.event_ref}
                       onClick={() => setExpandedId(expandedId === ev.id ? null : ev.id)}
                       className="hover:bg-pale cursor-pointer transition-colors"
                     >

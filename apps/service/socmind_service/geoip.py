@@ -8,6 +8,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from socmind_service.config import get_settings
@@ -87,34 +89,65 @@ def _is_rfc5737_doc(addr: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool
     return addr in ipaddress.ip_network("2001:db8::/32")
 
 
+def get_mmdb_info() -> dict[str, Any]:
+    db_path = get_settings().geoip_db_path.strip()
+    if not db_path:
+        return {"configured": False, "available": False, "reason": "GEOIP_DB_PATH unset"}
+    p = Path(db_path)
+    if not p.is_file():
+        return {"configured": True, "available": False, "reason": "MMDB file missing"}
+    try:
+        import maxminddb
+
+        with maxminddb.open_database(db_path) as reader:
+            meta = reader.metadata()
+            build_dt = datetime.fromtimestamp(meta.build_epoch, tz=timezone.utc).isoformat()
+            return {
+                "configured": True,
+                "available": True,
+                "database_type": meta.database_type,
+                "ip_version": meta.ip_version,
+                "build_epoch": meta.build_epoch,
+                "build_date_utc": build_dt,
+            }
+    except Exception as exc:  # noqa: BLE001
+        return {"configured": True, "available": False, "reason": f"MMDB error: {type(exc).__name__}"}
+
+
 def _try_local_mmdb(ip_str: str) -> GeoLookupResult | None:
     db_path = get_settings().geoip_db_path.strip()
     if not db_path or not Path(db_path).is_file():
         return None
     try:
-        import maxminddb  # optional dependency if local GeoLite2 DB is mounted
+        import maxminddb  # optional dependency if local GeoLite2 / DB-IP DB is mounted
 
         with maxminddb.open_database(db_path) as reader:
             rec = reader.get(ip_str)
             if not isinstance(rec, dict):
                 return None
             loc = rec.get("location") or {}
-            country = rec.get("country") or {}
+            country = rec.get("country") or rec.get("registered_country") or {}
             city = rec.get("city") or {}
+            continent = rec.get("continent") or {}
             lat = loc.get("latitude")
             lon = loc.get("longitude")
-            if lat is None or lon is None:
+            cc = country.get("iso_code")
+            cname = (country.get("names") or {}).get("en")
+            city_name = (city.get("names") or {}).get("en")
+            region_code = continent.get("code")
+            has_coords = lat is not None and lon is not None
+            if not has_coords and not cc and not cname:
                 return None
             return GeoLookupResult(
                 ip_address=ip_str,
                 is_private=False,
                 is_simulated=False,
-                country_code=country.get("iso_code"),
-                country_name=(country.get("names") or {}).get("en"),
-                city=(city.get("names") or {}).get("en"),
-                region=None,
-                latitude=float(lat),
-                longitude=float(lon),
+                country_code=cc,
+                country_name=cname,
+                city=city_name,
+                region=region_code,
+                latitude=float(lat) if has_coords else None,
+                longitude=float(lon) if has_coords else None,
                 provider="local_mmdb",
             )
     except Exception:  # noqa: BLE001
@@ -191,22 +224,27 @@ def resolve_ip_location(db: Session, ip_str: str, *, data_mode: str) -> GeoLooku
 
     ttl = timedelta(hours=get_settings().geoip_cache_ttl_hours)
     if cached is None:
-        db.add(
-            GeolocationCache(
-                ip_address=ip_str,
-                is_private=res.is_private,
-                is_simulated=False,
-                country_code=res.country_code,
-                country_name=res.country_name,
-                city=res.city,
-                region=res.region,
-                latitude=res.latitude,
-                longitude=res.longitude,
-                provider=res.provider,
-                expires_at=now + ttl,
-                updated_at=now,
-            )
-        )
+        try:
+            with db.begin_nested():
+                db.add(
+                    GeolocationCache(
+                        ip_address=ip_str,
+                        is_private=res.is_private,
+                        is_simulated=False,
+                        country_code=res.country_code,
+                        country_name=res.country_name,
+                        city=res.city,
+                        region=res.region,
+                        latitude=res.latitude,
+                        longitude=res.longitude,
+                        provider=res.provider,
+                        expires_at=now + ttl,
+                        updated_at=now,
+                    )
+                )
+                db.flush()
+        except IntegrityError:
+            pass
     else:
         cached.is_private = res.is_private
         cached.country_code = res.country_code
@@ -218,5 +256,48 @@ def resolve_ip_location(db: Session, ip_str: str, *, data_mode: str) -> GeoLooku
         cached.provider = res.provider
         cached.expires_at = now + ttl
         cached.updated_at = now
-    db.flush()
+        db.flush()
     return res
+
+
+def resolve_ip_locations_batch(
+    db: Session,
+    ip_list: list[str],
+    *,
+    data_mode: str,
+) -> dict[str, GeoLookupResult]:
+    """Batch-resolve unique IPs using a single DB cache query to avoid N+1 roundtrips during batch ingestion."""
+    unique_ips = list(dict.fromkeys(ip_list))
+    out: dict[str, GeoLookupResult] = {}
+    if not unique_ips:
+        return out
+    if data_mode == "demo":
+        for ip_str in unique_ips:
+            out[ip_str] = resolve_ip_location(db, ip_str, data_mode="demo")
+        return out
+
+    now = datetime.now(timezone.utc)
+    cached_rows = {
+        row.ip_address: row
+        for row in db.scalars(
+            select(GeolocationCache).where(GeolocationCache.ip_address.in_(unique_ips))
+        ).all()
+    }
+    for ip_str in unique_ips:
+        c = cached_rows.get(ip_str)
+        if c is not None and c.expires_at > now and not c.is_simulated:
+            out[ip_str] = GeoLookupResult(
+                ip_address=ip_str,
+                is_private=c.is_private,
+                is_simulated=False,
+                country_code=c.country_code,
+                country_name=c.country_name,
+                city=c.city,
+                region=c.region,
+                latitude=c.latitude,
+                longitude=c.longitude,
+                provider=c.provider,
+            )
+        else:
+            out[ip_str] = resolve_ip_location(db, ip_str, data_mode="live")
+    return out

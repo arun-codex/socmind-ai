@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -26,16 +27,25 @@ FIXTURES = Path(__file__).resolve().parents[3] / "tests" / "fixtures"
 
 @pytest.fixture()
 def client(tmp_path, monkeypatch):
-    db_file = tmp_path / "test_socmind.db"
-    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{db_file}")
+    pg_url = os.environ.get("TEST_DATABASE_URL", "").strip()
+    if pg_url:
+        db_url = pg_url
+    else:
+        db_file = tmp_path / "test_socmind.db"
+        db_url = f"sqlite:///{db_file}"
+
+    monkeypatch.setenv("DATABASE_URL", db_url)
     monkeypatch.setenv("COOKIE_SECURE", "false")
     monkeypatch.setenv("MODEL_ARTIFACT_PATH", "")
     monkeypatch.setenv("MODEL_EXPECTED_SHA256", "")
     get_settings.cache_clear()
     rate_limiter.reset()
 
-    configure_database(f"sqlite:///{db_file}")
+    configure_database(db_url)
     engine = get_engine()
+    if pg_url:
+        assert engine.dialect.name == "postgresql", f"Expected postgresql dialect, got {engine.dialect.name}"
+        Base.metadata.drop_all(engine)
     Base.metadata.create_all(engine)
     with session_scope() as db:
         ensure_seed_data(db, admin_password="AdminLab!2026", analyst_password="AnalystLab!2026")
@@ -408,7 +418,7 @@ def test_ml_verified_artifact_and_tamper_fallback(client: TestClient, monkeypatc
     summary = json.loads(eval_path.read_text(encoding="utf-8"))
     art = summary["promotion_decision"]["artifact"]
     assert art is not None
-    art_path = FIXTURES.parents[1] / art["path"]
+    art_path = FIXTURES.parents[1] / art["path"].replace("\\", "/")
 
     # 1. Tampered SHA-256 must fall back cleanly
     model_runtime._reset_cache()

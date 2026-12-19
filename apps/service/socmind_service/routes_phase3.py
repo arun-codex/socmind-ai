@@ -8,22 +8,28 @@ import json
 import secrets
 import time
 import uuid
-from collections import defaultdict
+from collections import defaultdict, deque
 from datetime import datetime, timedelta, timezone
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, Header, Query, Request, Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import and_, delete, func, or_, select
+from sqlalchemy import and_, case, delete, func, or_, select, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from socmind_service.adapters import AdapterValidationError, normalize_record
 from socmind_service.audit import record_audit
 from socmind_service.config import get_settings
-from socmind_service.copilot import run_copilot_turn, sanitize_untrusted_text
-from socmind_service.db import get_db
-from socmind_service.geoip import SIMULATED_DEMO_ASSETS, resolve_ip_location
+from socmind_service.copilot import (
+    execute_copilot_provider,
+    finalize_copilot_turn,
+    prepare_copilot_turn,
+    sanitize_untrusted_text,
+)
+from socmind_service.db import get_db, get_session_factory
+from socmind_service.geoip import SIMULATED_DEMO_ASSETS, get_mmdb_info, resolve_ip_location, resolve_ip_locations_batch
 from socmind_service.models import (
     Alert,
     Asset,
@@ -39,7 +45,9 @@ from socmind_service.models import (
     Notification,
     NotificationPreference,
     SavedFilter,
+    SessionRecord,
     SourceHealth,
+    User,
 )
 from socmind_service.notifications import emit_notification
 from socmind_service.realtime import correlate_source_events, sse_broker
@@ -405,7 +413,7 @@ def _ingest_records(db: Session, src: LogSource, records: list[dict[str, Any]]) 
     if default_asset not in known_assets:
         default_asset = "portal"
 
-    accepted_events: list[Event] = []
+    normalized_items = []
     seen_in_batch: set[str] = set()
     duplicates = 0
     quarantined = 0
@@ -431,46 +439,81 @@ def _ingest_records(db: Session, src: LogSource, records: list[dict[str, Any]]) 
             )
             continue
 
-        # Duplicate prevention per source (intra-batch + persisted)
         if norm.event_ref in seen_in_batch:
             duplicates += 1
             continue
-        exists = db.scalar(
-            select(Event.id).where(Event.source_id == src.id, Event.event_ref == norm.event_ref)
+        seen_in_batch.add(norm.event_ref)
+        normalized_items.append(norm)
+
+    # Single batch query for existing event_refs & unique GeoIP cache entries
+    existing_refs: set[str] = set()
+    if normalized_items:
+        candidate_refs = [n.event_ref for n in normalized_items]
+        existing_refs = set(
+            db.scalars(
+                select(Event.event_ref).where(
+                    Event.source_id == src.id,
+                    Event.event_ref.in_(candidate_refs),
+                )
+            ).all()
         )
-        if exists is not None:
+    geo_map = resolve_ip_locations_batch(
+        db,
+        [n.source_ip for n in normalized_items if n.event_ref not in existing_refs],
+        data_mode=src.data_mode,
+    )
+
+    candidate_events: list[Event] = []
+    for norm in normalized_items:
+        if norm.event_ref in existing_refs:
             duplicates += 1
             continue
-        seen_in_batch.add(norm.event_ref)
-
-        geo = resolve_ip_location(db, norm.source_ip, data_mode=src.data_mode)
-        ev = Event(
-            id=uuid.uuid4(),
-            import_id=None,
-            source_id=src.id,
-            event_ref=norm.event_ref,
-            occurred_at=norm.occurred_at,
-            ingested_at=now,
-            source_ip=norm.source_ip,
-            dest_ip=norm.dest_ip,
-            src_port=norm.src_port,
-            dst_port=norm.dst_port,
-            protocol=norm.protocol,
-            category=norm.category,
-            action=norm.action,
-            user_ref=norm.user_ref,
-            asset_ref=norm.asset_ref,
-            hostname_alias=norm.hostname_alias,
-            outcome=norm.outcome,
-            severity=norm.severity,
-            country_code=geo.country_code,
-            rule_refs=[],
-            metadata_json=norm.metadata_json,
-            data_mode=src.data_mode,
-            processing_status="queued",
+        geo = geo_map.get(norm.source_ip)
+        candidate_events.append(
+            Event(
+                id=uuid.uuid4(),
+                import_id=None,
+                source_id=src.id,
+                event_ref=norm.event_ref,
+                occurred_at=norm.occurred_at,
+                ingested_at=now,
+                source_ip=norm.source_ip,
+                dest_ip=norm.dest_ip,
+                src_port=norm.src_port,
+                dst_port=norm.dst_port,
+                protocol=norm.protocol,
+                category=norm.category,
+                action=norm.action,
+                user_ref=norm.user_ref,
+                asset_ref=norm.asset_ref,
+                hostname_alias=norm.hostname_alias,
+                outcome=norm.outcome,
+                severity=norm.severity,
+                country_code=geo.country_code if geo else None,
+                rule_refs=[],
+                metadata_json=norm.metadata_json,
+                data_mode=src.data_mode,
+                processing_status="queued",
+            )
         )
-        db.add(ev)
-        accepted_events.append(ev)
+
+    accepted_events: list[Event] = []
+    if candidate_events:
+        try:
+            with db.begin_nested():
+                db.add_all(candidate_events)
+                db.flush()
+            accepted_events = candidate_events
+        except IntegrityError:
+            # Concurrent race on a subset of refs: fall back to row-level savepoints
+            for ev in candidate_events:
+                try:
+                    with db.begin_nested():
+                        db.add(ev)
+                        db.flush()
+                    accepted_events.append(ev)
+                except IntegrityError:
+                    duplicates += 1
 
     db.flush()
     touched_alerts = correlate_source_events(
@@ -585,67 +628,165 @@ async def ingest_batch_events(
 # ---------------------------------------------------------------------------
 
 
+SSE_CURSOR_TTL_SECONDS = 3600
+
+
+def _serialize_stream_event(ev: Event, source_name: str | None = None) -> dict[str, Any]:
+    return {
+        "id": str(ev.id),
+        "event_ref": ev.event_ref,
+        "occurred_at": ev.occurred_at.isoformat(),
+        "ingested_at": ev.ingested_at.isoformat(),
+        "source_ip": str(ev.source_ip),
+        "user_ref": ev.user_ref,
+        "asset_ref": ev.asset_ref,
+        "outcome": ev.outcome,
+        "category": ev.category,
+        "action": ev.action,
+        "severity": ev.severity,
+        "country_code": ev.country_code,
+        "data_mode": ev.data_mode,
+        **({"source_name": source_name} if source_name else {}),
+    }
+
+
+def _session_still_valid(token_digest: bytes, user_id: uuid.UUID) -> bool:
+    SessionLocal = get_session_factory()
+    now = datetime.now(timezone.utc)
+    with SessionLocal() as sdb:
+        rec = sdb.scalar(select(SessionRecord).where(SessionRecord.token_digest == token_digest))
+        if rec is None or rec.expires_at.astimezone(timezone.utc) <= now:
+            return False
+        user = sdb.get(User, user_id)
+        return user is not None and bool(user.active)
+
+
 @router_v3.get("/stream/events", tags=["monitoring"])
 async def stream_events(
     request: Request,
     data_mode: Literal["demo", "live"] = "demo",
     since: datetime | None = None,
-    _ctx: AuthContext = Depends(require_staff),
+    cursor_ttl_seconds: int = Query(default=SSE_CURSOR_TTL_SECONDS, ge=1, le=86400),
+    ctx: AuthContext = Depends(require_staff),
     db: Session = Depends(get_db),
 ) -> StreamingResponse:
-    # Replay missed events if 'since' or 'Last-Event-ID' cursor was supplied
+    now = datetime.now(timezone.utc)
     replay_items: list[dict[str, Any]] = []
+    resync_reason: str | None = None
     last_id = request.headers.get("last-event-id")
     cutoff = since
     if not cutoff and last_id:
         try:
             ref_ev = db.get(Event, uuid.UUID(last_id))
-            if ref_ev is not None:
+            if ref_ev is None or ref_ev.data_mode != data_mode:
+                resync_reason = "cursor_not_found"
+            elif (now - ref_ev.ingested_at.astimezone(timezone.utc)).total_seconds() > cursor_ttl_seconds:
+                resync_reason = "cursor_expired"
+            else:
                 cutoff = ref_ev.ingested_at
         except ValueError:
-            pass
-    if cutoff:
+            resync_reason = "cursor_invalid"
+
+    if resync_reason:
+        latest = db.scalars(
+            select(Event)
+            .where(Event.data_mode == data_mode)
+            .order_by(Event.ingested_at.desc(), Event.id.desc())
+            .limit(100)
+        ).all()
+        replay_items = [_serialize_stream_event(ev) for ev in reversed(latest)]
+    elif cutoff:
         missed = db.scalars(
             select(Event)
             .where(Event.data_mode == data_mode, Event.ingested_at > cutoff.astimezone(timezone.utc))
-            .order_by(Event.ingested_at.asc())
-            .limit(100)
+            .order_by(Event.ingested_at.asc(), Event.id.asc())
+            .limit(200)
         ).all()
-        for ev in missed:
-            replay_items.append(
-                {
-                    "id": str(ev.id),
-                    "event_ref": ev.event_ref,
-                    "occurred_at": ev.occurred_at.isoformat(),
-                    "ingested_at": ev.ingested_at.isoformat(),
-                    "source_ip": str(ev.source_ip),
-                    "user_ref": ev.user_ref,
-                    "asset_ref": ev.asset_ref,
-                    "outcome": ev.outcome,
-                    "category": ev.category,
-                    "action": ev.action,
-                    "severity": ev.severity,
-                    "country_code": ev.country_code,
-                    "data_mode": ev.data_mode,
-                }
-            )
+        replay_items = [_serialize_stream_event(ev) for ev in missed]
 
+    watermark_ts = (
+        datetime.fromisoformat(replay_items[-1]["ingested_at"])
+        if replay_items
+        else (cutoff.astimezone(timezone.utc) if cutoff else now)
+    )
+    seen_ids: deque[str] = deque([item["id"] for item in replay_items], maxlen=1000)
+    seen_set: set[str] = set(seen_ids)
+    token_digest = ctx.session.token_digest
+    user_id = ctx.user.id
     q = sse_broker.subscribe_events()
 
     async def event_gen():
+        nonlocal watermark_ts
+        last_heartbeat = time.monotonic()
+        last_db_poll = time.monotonic()
+        SessionLocal = get_session_factory()
         try:
+            if resync_reason:
+                yield f"event: resync\ndata: {json.dumps({'reason': resync_reason, 'data_mode': data_mode, 'replayed': len(replay_items)})}\n\n"
             for item in replay_items:
                 yield f"id: {item['id']}\nevent: security_event\ndata: {json.dumps(item)}\n\n"
             yield f"event: connected\ndata: {json.dumps({'data_mode': data_mode})}\n\n"
             while True:
                 if await request.is_disconnected():
                     break
+                drained = 0
                 try:
-                    raw = await asyncio.wait_for(q.get(), timeout=15.0)
-                    parsed = json.loads(raw)
-                    if parsed.get("data_mode") == data_mode:
-                        yield f"id: {parsed['id']}\nevent: security_event\ndata: {raw}\n\n"
+                    raw = await asyncio.wait_for(q.get(), timeout=0.5)
+                    while raw is not None:
+                        parsed = json.loads(raw)
+                        ev_id = str(parsed.get("id", ""))
+                        if parsed.get("data_mode") == data_mode and ev_id and ev_id not in seen_set:
+                            if len(seen_ids) == seen_ids.maxlen:
+                                seen_set.discard(seen_ids[0])
+                            seen_ids.append(ev_id)
+                            seen_set.add(ev_id)
+                            try:
+                                ts = datetime.fromisoformat(parsed["ingested_at"]).astimezone(timezone.utc)
+                                if ts > watermark_ts:
+                                    watermark_ts = ts
+                            except Exception:  # noqa: BLE001
+                                pass
+                            yield f"id: {ev_id}\nevent: security_event\ndata: {raw}\n\n"
+                        drained += 1
+                        if drained >= 100:
+                            break
+                        try:
+                            raw = q.get_nowait()
+                        except asyncio.QueueEmpty:
+                            raw = None
                 except asyncio.TimeoutError:
+                    pass
+
+                # Cross-process tail from committed DB records once per second (catches worker or peer API commits)
+                now_mono = time.monotonic()
+                if (now_mono - last_db_poll) >= 1.0:
+                    last_db_poll = now_mono
+                    with SessionLocal() as pdb:
+                        fresh = pdb.scalars(
+                            select(Event)
+                            .where(Event.data_mode == data_mode, Event.ingested_at >= watermark_ts - timedelta(seconds=1))
+                            .order_by(Event.ingested_at.asc(), Event.id.asc())
+                            .limit(200)
+                        ).all()
+                        for ev in fresh:
+                            ev_id = str(ev.id)
+                            if ev_id in seen_set:
+                                continue
+                            if len(seen_ids) == seen_ids.maxlen:
+                                seen_set.discard(seen_ids[0])
+                            seen_ids.append(ev_id)
+                            seen_set.add(ev_id)
+                            ev_ts = ev.ingested_at.astimezone(timezone.utc)
+                            if ev_ts > watermark_ts:
+                                watermark_ts = ev_ts
+                            payload = _serialize_stream_event(ev)
+                            yield f"id: {ev_id}\nevent: security_event\ndata: {json.dumps(payload)}\n\n"
+
+                if (time.monotonic() - last_heartbeat) >= 15.0:
+                    if not _session_still_valid(token_digest, user_id):
+                        yield f"event: session_closed\ndata: {json.dumps({'reason': 'session_revoked'})}\n\n"
+                        break
+                    last_heartbeat = time.monotonic()
                     yield f"event: heartbeat\ndata: {json.dumps({'ts': datetime.now(timezone.utc).isoformat()})}\n\n"
         finally:
             sse_broker.unsubscribe_events(q)
@@ -661,22 +802,69 @@ async def stream_events(
 async def stream_alerts(
     request: Request,
     data_mode: Literal["demo", "live"] = "demo",
-    _ctx: AuthContext = Depends(require_staff),
+    ctx: AuthContext = Depends(require_staff),
 ) -> StreamingResponse:
     q = sse_broker.subscribe_alerts()
+    watermark_ts = datetime.now(timezone.utc)
+    seen_versions: dict[str, int] = {}
+    token_digest = ctx.session.token_digest
+    user_id = ctx.user.id
+    SessionLocal = get_session_factory()
 
     async def alert_gen():
+        nonlocal watermark_ts
+        last_heartbeat = time.monotonic()
         try:
             yield f"event: connected\ndata: {json.dumps({'data_mode': data_mode})}\n\n"
             while True:
                 if await request.is_disconnected():
                     break
                 try:
-                    raw = await asyncio.wait_for(q.get(), timeout=15.0)
+                    raw = await asyncio.wait_for(q.get(), timeout=1.0)
                     parsed = json.loads(raw)
-                    if parsed.get("data_mode") == data_mode:
-                        yield f"id: {parsed['id']}\nevent: security_alert\ndata: {raw}\n\n"
+                    al_id = str(parsed.get("id", ""))
+                    if parsed.get("data_mode") == data_mode and al_id:
+                        ver = int(parsed.get("version", 1))
+                        if seen_versions.get(al_id, 0) < ver:
+                            seen_versions[al_id] = ver
+                            yield f"id: {al_id}\nevent: security_alert\ndata: {raw}\n\n"
                 except asyncio.TimeoutError:
+                    pass
+
+                with SessionLocal() as pdb:
+                    fresh = pdb.scalars(
+                        select(Alert)
+                        .where(Alert.data_mode == data_mode, Alert.updated_at >= watermark_ts - timedelta(seconds=1))
+                        .order_by(Alert.updated_at.asc(), Alert.id.asc())
+                        .limit(50)
+                    ).all()
+                    for al in fresh:
+                        al_id = str(al.id)
+                        if seen_versions.get(al_id, 0) >= al.version:
+                            continue
+                        seen_versions[al_id] = al.version
+                        al_ts = al.updated_at.astimezone(timezone.utc)
+                        if al_ts > watermark_ts:
+                            watermark_ts = al_ts
+                        payload = {
+                            "id": al_id,
+                            "source_ip": str(al.source_ip),
+                            "asset_ref": al.asset_ref,
+                            "risk": al.risk,
+                            "severity": al.severity,
+                            "rule_ids": list(al.rule_ids),
+                            "state": al.state,
+                            "version": al.version,
+                            "data_mode": al.data_mode,
+                            "window_start": al.window_start.isoformat(),
+                        }
+                        yield f"id: {al_id}\nevent: security_alert\ndata: {json.dumps(payload)}\n\n"
+
+                if (time.monotonic() - last_heartbeat) >= 15.0:
+                    if not _session_still_valid(token_digest, user_id):
+                        yield f"event: session_closed\ndata: {json.dumps({'reason': 'session_revoked'})}\n\n"
+                        break
+                    last_heartbeat = time.monotonic()
                     yield f"event: heartbeat\ndata: {json.dumps({'ts': datetime.now(timezone.utc).isoformat()})}\n\n"
         finally:
             sse_broker.unsubscribe_alerts(q)
@@ -726,14 +914,30 @@ def get_monitoring_stats(
     last_1h = now - timedelta(hours=1)
     day_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
 
-    ev_10s = db.scalar(select(func.count()).select_from(Event).where(Event.data_mode == data_mode, Event.ingested_at >= last_10s)) or 0
-    ev_1m = db.scalar(select(func.count()).select_from(Event).where(Event.data_mode == data_mode, Event.ingested_at >= last_1m)) or 0
-    ev_1h = db.scalar(select(func.count()).select_from(Event).where(Event.data_mode == data_mode, Event.ingested_at >= last_1h)) or 0
-    ev_today = db.scalar(select(func.count()).select_from(Event).where(Event.data_mode == data_mode, Event.ingested_at >= day_start)) or 0
+    # Single conditional-aggregation query for recent event KPIs (uses idx_events_stream)
+    kpi_row = db.execute(
+        select(
+            func.coalesce(func.sum(case((Event.ingested_at >= last_10s, 1), else_=0)), 0),
+            func.coalesce(func.sum(case((Event.ingested_at >= last_1m, 1), else_=0)), 0),
+            func.coalesce(func.sum(case((Event.ingested_at >= last_1h, 1), else_=0)), 0),
+            func.count(),
+        ).where(Event.data_mode == data_mode, Event.ingested_at >= min(day_start, last_1h))
+    ).one()
+    ev_10s, ev_1m, ev_1h, ev_today = int(kpi_row[0]), int(kpi_row[1]), int(kpi_row[2]), int(kpi_row[3])
 
-    alerts_all = db.scalars(select(Alert).where(Alert.data_mode == data_mode)).all()
-    active_alerts = [a for a in alerts_all if a.state in ("new", "investigating", "escalated")]
-    critical_alerts = [a for a in active_alerts if a.severity == "critical"]
+    alerts_cols = db.execute(
+        select(Alert.severity, Alert.state, Alert.rule_ids, func.count())
+        .where(Alert.data_mode == data_mode)
+        .group_by(Alert.severity, Alert.state, Alert.rule_ids)
+    ).all()
+    active_alerts_count = sum(
+        int(cnt) for _sev, st, _r, cnt in alerts_cols if st in ("new", "investigating", "escalated")
+    )
+    critical_alerts_count = sum(
+        int(cnt)
+        for sev, st, _r, cnt in alerts_cols
+        if st in ("new", "investigating", "escalated") and sev == "critical"
+    )
     open_incidents = db.scalar(
         select(func.count()).select_from(Incident).where(Incident.data_mode == data_mode, Incident.state.in_(["open", "investigating"]))
     ) or 0
@@ -748,40 +952,102 @@ def get_monitoring_stats(
         select(func.count()).select_from(FailedEventQuarantine).where(FailedEventQuarantine.data_mode == data_mode)
     ) or 0
 
-    # Events in selected range (bounded to 5000 for chart aggregation)
-    range_events = db.scalars(
-        select(Event)
-        .where(Event.data_mode == data_mode, Event.occurred_at >= start_dt, Event.occurred_at <= end_dt)
-        .order_by(Event.occurred_at.asc())
-        .limit(5000)
-    ).all()
-
-    timeline_map: dict[str, dict[str, Any]] = {}
-    by_category: dict[str, int] = defaultdict(int)
-    by_asset: dict[str, dict[str, Any]] = {}
-    by_source: dict[str, int] = defaultdict(int)
     src_name_map = {s.id: s.name for s in sources}
+    dialect_name = db.get_bind().dialect.name
+    timeline_map: dict[str, dict[str, Any]] = {}
+    by_category: dict[str, int] = {}
+    by_source: dict[str, int] = defaultdict(int)
+    by_asset: dict[str, dict[str, Any]] = {}
 
-    for ev in range_events:
-        bucket = ev.occurred_at.astimezone(timezone.utc).replace(second=0, microsecond=0).isoformat()
-        b = timeline_map.setdefault(bucket, {"timestamp": bucket, "failure": 0, "success": 0, "total": 0})
-        b[ev.outcome] += 1
-        b["total"] += 1
-        by_category[ev.category] += 1
-        sname = src_name_map.get(ev.source_id, "CSV/JSON Import") if ev.source_id else "CSV/JSON Import"
-        by_source[sname] += 1
-        a_entry = by_asset.setdefault(ev.asset_ref, {"asset_ref": ev.asset_ref, "total": 0, "failures": 0})
-        a_entry["total"] += 1
-        if ev.outcome == "failure":
-            a_entry["failures"] += 1
+    if dialect_name == "postgresql":
+        gs_rows = db.execute(
+            text(
+                """
+                SELECT
+                    date_trunc('minute', occurred_at) AS bucket,
+                    category,
+                    source_id,
+                    asset_ref,
+                    outcome,
+                    count(*) AS cnt,
+                    GROUPING(date_trunc('minute', occurred_at), category, source_id, asset_ref, outcome) AS grp
+                FROM events
+                WHERE data_mode = :dm AND occurred_at >= :s AND occurred_at <= :e
+                GROUP BY GROUPING SETS (
+                    (date_trunc('minute', occurred_at), outcome),
+                    (category),
+                    (source_id),
+                    (asset_ref, outcome)
+                )
+                ORDER BY bucket ASC NULLS LAST
+                """
+            ),
+            {"dm": data_mode, "s": start_dt, "e": end_dt},
+        ).all()
+        for raw_b, category, sid, asset_ref, outcome, cnt, grp in gs_rows:
+            c = int(cnt)
+            if grp == 14 and raw_b is not None:
+                key = raw_b.astimezone(timezone.utc).replace(second=0, microsecond=0).isoformat()
+                b = timeline_map.setdefault(key, {"timestamp": key, "failure": 0, "success": 0, "total": 0})
+                b[outcome] += c
+                b["total"] += c
+            elif grp == 23:
+                by_category[str(category)] = c
+            elif grp == 27:
+                by_source[src_name_map.get(sid, "CSV/JSON Import") if sid else "CSV/JSON Import"] += c
+            elif grp == 28 and asset_ref is not None:
+                a_entry = by_asset.setdefault(asset_ref, {"asset_ref": asset_ref, "total": 0, "failures": 0})
+                a_entry["total"] += c
+                if outcome == "failure":
+                    a_entry["failures"] += c
+    else:
+        bucket_expr = func.strftime("%Y-%m-%dT%H:%M:00+00:00", Event.occurred_at)
+        tl_rows = db.execute(
+            select(bucket_expr, Event.outcome, func.count())
+            .where(Event.data_mode == data_mode, Event.occurred_at >= start_dt, Event.occurred_at <= end_dt)
+            .group_by(bucket_expr, Event.outcome)
+            .order_by(bucket_expr.asc())
+        ).all()
+        for raw_b, outcome, cnt in tl_rows:
+            key = raw_b.astimezone(timezone.utc).replace(second=0, microsecond=0).isoformat() if isinstance(raw_b, datetime) else str(raw_b)
+            b = timeline_map.setdefault(key, {"timestamp": key, "failure": 0, "success": 0, "total": 0})
+            b[outcome] += int(cnt)
+            b["total"] += int(cnt)
+
+        cat_rows = db.execute(
+            select(Event.category, func.count())
+            .where(Event.data_mode == data_mode, Event.occurred_at >= start_dt, Event.occurred_at <= end_dt)
+            .group_by(Event.category)
+        ).all()
+        by_category = {str(c): int(cnt) for c, cnt in cat_rows}
+
+        src_rows = db.execute(
+            select(Event.source_id, func.count())
+            .where(Event.data_mode == data_mode, Event.occurred_at >= start_dt, Event.occurred_at <= end_dt)
+            .group_by(Event.source_id)
+        ).all()
+        for sid, cnt in src_rows:
+            by_source[src_name_map.get(sid, "CSV/JSON Import") if sid else "CSV/JSON Import"] += int(cnt)
+
+        asset_rows = db.execute(
+            select(Event.asset_ref, Event.outcome, func.count())
+            .where(Event.data_mode == data_mode, Event.occurred_at >= start_dt, Event.occurred_at <= end_dt)
+            .group_by(Event.asset_ref, Event.outcome)
+        ).all()
+        for asset_ref, outcome, cnt in asset_rows:
+            a_entry = by_asset.setdefault(asset_ref, {"asset_ref": asset_ref, "total": 0, "failures": 0})
+            a_entry["total"] += int(cnt)
+            if outcome == "failure":
+                a_entry["failures"] += int(cnt)
 
     sev_dist = {"critical": 0, "high": 0, "medium": 0, "low": 0, "informational": 0}
     rule_counts = {"R1": 0, "R2": 0, "R3": 0}
-    for a in alerts_all:
-        sev_dist[a.severity] = sev_dist.get(a.severity, 0) + 1
-        for r in a.rule_ids:
+    for sev, _st, rule_ids, cnt in alerts_cols:
+        c = int(cnt)
+        sev_dist[sev] = sev_dist.get(sev, 0) + c
+        for r in rule_ids:
             if r in rule_counts:
-                rule_counts[r] += 1
+                rule_counts[r] += c
 
     return {
         "data_mode": data_mode,
@@ -791,8 +1057,8 @@ def get_monitoring_stats(
             "events_last_1m": int(ev_1m),
             "events_last_1h": int(ev_1h),
             "events_today": int(ev_today),
-            "active_alerts": len(active_alerts),
-            "critical_alerts": len(critical_alerts),
+            "active_alerts": active_alerts_count,
+            "critical_alerts": critical_alerts_count,
             "active_incidents": int(open_incidents),
             "connected_sources": connected_sources,
             "total_sources": len(sources),
@@ -923,6 +1189,7 @@ def lookup_geoip(
         "latitude": geo.latitude,
         "longitude": geo.longitude,
         "provider": geo.provider,
+        "mmdb": get_mmdb_info() if data_mode == "live" else None,
     }
 
 
@@ -945,6 +1212,7 @@ def get_threat_map_data(
         stmt = stmt.where(Alert.window_start <= to_ts.astimezone(timezone.utc))
 
     alerts = db.scalars(stmt.order_by(Alert.risk.desc(), Alert.window_start.desc()).limit(300)).all()
+    geo_batch = resolve_ip_locations_batch(db, [str(a.source_ip) for a in alerts], data_mode=data_mode)
 
     markers: list[dict[str, Any]] = []
     arcs: list[dict[str, Any]] = []
@@ -960,7 +1228,7 @@ def get_threat_map_data(
         sev_counts[a.severity] = sev_counts.get(a.severity, 0) + 1
         asset_counts[a.asset_ref] += 1
 
-        geo = resolve_ip_location(db, ip_str, data_mode=data_mode)
+        geo = geo_batch[ip_str]
         if region and geo.region and geo.region.lower() != region.lower():
             continue
         if region and not geo.region:
@@ -1081,15 +1349,30 @@ def reset_demo(_ctx: AuthContext = Depends(require_csrf)) -> dict[str, Any]:
 @router_v3.get("/copilot/status", tags=["copilot"])
 def copilot_status(_ctx: AuthContext = Depends(require_staff)) -> dict[str, Any]:
     settings = get_settings()
+    mmdb = get_mmdb_info()
+    active_provider = settings.ai_provider if settings.ai_enabled else "deterministic"
+    provider_label = (
+        "Rules explanation"
+        if active_provider == "deterministic"
+        else f"Local model · {settings.ai_model or 'unconfigured'}"
+        if active_provider == "ollama"
+        else f"External model · {settings.ai_model or 'unconfigured'}"
+    )
     return {
         "ai_enabled": settings.ai_enabled,
-        "provider": settings.ai_provider if settings.ai_enabled else "deterministic",
+        "provider": active_provider,
+        "provider_label": provider_label,
         "model": settings.ai_model or "deterministic-soc-engine-v1",
         "allow_external_data": settings.ai_allow_external_data,
+        "max_concurrency": settings.ai_max_concurrency,
+        "geoip": {
+            "available": bool(mmdb.get("available")),
+            "database_type": mmdb.get("database_type") or "none",
+        },
         "disclosure": (
-            "Deterministic rules-based analysis active (no external LLM calls)."
-            if not settings.ai_enabled or settings.ai_provider == "deterministic"
-            else f"Configured provider: {settings.ai_provider} ({settings.ai_model or 'default'})."
+            "Rules explanation active · No external or local LLM invoked."
+            if active_provider == "deterministic"
+            else f"Configured provider: {provider_label}."
         ),
     }
 
@@ -1222,7 +1505,7 @@ def delete_copilot_conversation(
 
 
 @router_v3.post("/copilot/conversations/{id}/messages", tags=["copilot"])
-def post_copilot_message(
+async def post_copilot_message(
     id: uuid.UUID,
     body: CopilotAskIn,
     request: Request,
@@ -1235,24 +1518,40 @@ def post_copilot_message(
 
     conv = _get_owned_conversation(db, id, ctx, request)
     rid = get_request_id(request)
-    asst_msg, ev_rows = run_copilot_turn(db, user=ctx.user, conversation=conv, question=body.question)
-    record_audit(
-        db,
-        actor_id=ctx.user.id,
-        action="copilot.query",
-        target_type="copilot_conversation",
-        target_id=str(conv.id),
-        request_id=rid,
-        outcome="success",
-        change_summary={"provider": asst_msg.provider, "latency_ms": asst_msg.latency_ms},
-    )
-    db.commit()
+    prepared = prepare_copilot_turn(db, user=ctx.user, conversation=conv, question=body.question)
+    db.commit()  # Release DB transaction BEFORE running optional model call
+
+    result = await asyncio.to_thread(execute_copilot_provider, prepared)
+    if await request.is_disconnected():
+        return {"cancelled": True}
+
+    with get_session_factory()() as fdb:
+        asst_msg, ev_rows = finalize_copilot_turn(fdb, prepared=prepared, result=result, request_id=str(rid))
+        record_audit(
+            fdb,
+            actor_id=ctx.user.id,
+            action="copilot.query",
+            target_type="copilot_conversation",
+            target_id=str(prepared.conversation_id),
+            request_id=rid,
+            outcome="success",
+            change_summary={
+                "provider": asst_msg.provider,
+                "fallback_reason": result.fallback_reason,
+                "validation_status": result.validation_status,
+                "latency_ms": asst_msg.latency_ms,
+                "evidence_count": len(ev_rows),
+            },
+        )
+        fdb.commit()
+
     return {
         "id": str(asst_msg.id),
         "role": asst_msg.role,
         "content_markdown": asst_msg.content_markdown,
         "structured_json": asst_msg.structured_json,
         "provider": asst_msg.provider,
+        "provider_label": result.provider_label,
         "model_name": asst_msg.model_name,
         "latency_ms": asst_msg.latency_ms,
         "created_at": asst_msg.created_at.isoformat(),
@@ -1272,28 +1571,52 @@ async def stream_copilot_message(
     if not rate_limiter.check(f"ai:{ctx.user.id}", settings.ai_rate_limit_per_min, 60):
         raise api_error(429, "RATE_LIMITED", "Copilot rate limit exceeded.", request)
     conv = _get_owned_conversation(db, id, ctx, request)
-    asst_msg, ev_rows = run_copilot_turn(db, user=ctx.user, conversation=conv, question=body.question)
-    db.commit()
-
-    full_text = asst_msg.content_markdown
-    payload_meta = {
-        "id": str(asst_msg.id),
-        "provider": asst_msg.provider,
-        "model_name": asst_msg.model_name,
-        "latency_ms": asst_msg.latency_ms,
-        "structured_json": asst_msg.structured_json,
-        "evidence_refs": [{"ref_type": e.ref_type, "ref_id": e.ref_id, "label": e.label} for e in ev_rows],
-    }
+    rid = get_request_id(request)
+    prepared = prepare_copilot_turn(db, user=ctx.user, conversation=conv, question=body.question)
+    db.commit()  # Release DB transaction before provider generation
 
     async def gen():
+        result = await asyncio.to_thread(execute_copilot_provider, prepared)
+        if await request.is_disconnected():
+            return
+        with get_session_factory()() as fdb:
+            asst_msg, ev_rows = finalize_copilot_turn(fdb, prepared=prepared, result=result, request_id=str(rid))
+            record_audit(
+                fdb,
+                actor_id=ctx.user.id,
+                action="copilot.query",
+                target_type="copilot_conversation",
+                target_id=str(prepared.conversation_id),
+                request_id=rid,
+                outcome="success",
+                change_summary={
+                    "provider": asst_msg.provider,
+                    "fallback_reason": result.fallback_reason,
+                    "validation_status": result.validation_status,
+                    "latency_ms": asst_msg.latency_ms,
+                    "evidence_count": len(ev_rows),
+                },
+            )
+            fdb.commit()
+
+        full_text = asst_msg.content_markdown
+        payload_meta = {
+            "id": str(asst_msg.id),
+            "provider": asst_msg.provider,
+            "provider_label": result.provider_label,
+            "model_name": asst_msg.model_name,
+            "latency_ms": asst_msg.latency_ms,
+            "structured_json": asst_msg.structured_json,
+            "evidence_refs": [{"ref_type": e.ref_type, "ref_id": e.ref_id, "label": e.label} for e in ev_rows],
+        }
         words = full_text.split(" ")
         chunk_size = 6
         for i in range(0, len(words), chunk_size):
             if await request.is_disconnected():
-                break
+                return
             part = " ".join(words[i : i + chunk_size]) + (" " if i + chunk_size < len(words) else "")
             yield f"event: chunk\ndata: {json.dumps({'text': part})}\n\n"
-            await asyncio.sleep(0.015)
+            await asyncio.sleep(0.012)
         yield f"event: done\ndata: {json.dumps(payload_meta)}\n\n"
 
     return StreamingResponse(gen(), media_type="text/event-stream", headers={"Cache-Control": "no-store"})

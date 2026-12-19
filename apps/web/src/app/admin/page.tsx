@@ -1,9 +1,9 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
-import { ScrollText, ShieldAlert, Users } from "lucide-react";
+import { ScrollText, ShieldAlert, Sparkles, Users } from "lucide-react";
 import { ApiError, api } from "@/lib/api";
-import type { AuditEntry, User, UserRole } from "@/lib/types";
+import type { AdminCopilotStatus, AuditEntry, User, UserRole } from "@/lib/types";
 import { formatUtcDateTime, titleCase } from "@/lib/utils";
 import { useAuth } from "@/components/auth-provider";
 import { Button } from "@/components/ui/button";
@@ -19,6 +19,7 @@ export default function AdminPage() {
   const [users, setUsers] = useState<User[]>([]);
   const [audit, setAudit] = useState<AuditEntry[]>([]);
   const [auditCursor, setAuditCursor] = useState<string | null>(null);
+  const [geminiStatus, setGeminiStatus] = useState<AdminCopilotStatus | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -27,13 +28,15 @@ export default function AdminPage() {
     setLoading(true);
     setError(null);
     try {
-      const [uRes, aRes] = await Promise.all([
+      const [uRes, aRes, gRes] = await Promise.all([
         api.listUsers(true, 100),
         api.listAudit(50),
+        api.getAdminCopilotStatus().catch(() => null),
       ]);
       setUsers(uRes.items);
       setAudit(aRes.items);
       setAuditCursor(aRes.next_cursor);
+      setGeminiStatus(gRes);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Failed to load admin resources.");
     } finally {
@@ -103,6 +106,56 @@ export default function AdminPage() {
         >
           {error}
         </div>
+      )}
+
+      {geminiStatus && (
+        <Card className="p-5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Sparkles className="h-5 w-5 text-primary" />
+              <h2 className="text-[1.02rem] font-semibold text-ink">AI Provider Status (Sanitized)</h2>
+            </div>
+            <span
+              className={`px-2.5 py-0.5 rounded-full text-[0.74rem] font-semibold border ${
+                geminiStatus.available_to_test
+                  ? "bg-success/10 text-success border-success/30"
+                  : "bg-soft text-secondary border-border"
+              }`}
+            >
+              {geminiStatus.available_to_test
+                ? "Available to test (verified_demo_only)"
+                : `Offline / Local (${geminiStatus.unavailable_reason || "disabled"})`}
+            </span>
+          </div>
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 text-[0.82rem]">
+            <div className="rounded-[9px] bg-soft border border-border p-3">
+              <div className="text-muted text-[0.74rem]">Configured provider</div>
+              <div className="font-semibold text-ink mt-0.5">
+                {geminiStatus.ai_provider} · {geminiStatus.model_configured}
+              </div>
+            </div>
+            <div className="rounded-[9px] bg-soft border border-border p-3">
+              <div className="text-muted text-[0.74rem]">API key present</div>
+              <div className="font-semibold text-ink mt-0.5">
+                {geminiStatus.key_present ? "Yes (hidden)" : "No"}
+              </div>
+            </div>
+            <div className="rounded-[9px] bg-soft border border-border p-3">
+              <div className="text-muted text-[0.74rem]">Remaining allowance</div>
+              <div className="font-semibold text-ink tabular-nums mt-0.5">
+                {geminiStatus.allowance.run_remaining}/{geminiStatus.allowance.run_cap} run ·{" "}
+                {geminiStatus.allowance.daily_remaining}/{geminiStatus.allowance.daily_cap} today
+              </div>
+            </div>
+            <div className="rounded-[9px] bg-soft border border-border p-3">
+              <div className="text-muted text-[0.74rem]">Last outcome</div>
+              <div className="font-semibold text-ink mt-0.5">
+                {geminiStatus.last_outcome || "No cloud calls"}
+                {geminiStatus.last_latency_ms !== null ? ` · ${geminiStatus.last_latency_ms} ms` : ""}
+              </div>
+            </div>
+          </div>
+        </Card>
       )}
 
       <Card>

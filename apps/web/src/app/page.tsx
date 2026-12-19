@@ -48,6 +48,7 @@ export default function OverviewPage() {
 
   const [focusedAlert, setFocusedAlert] = useState<Alert | null>(null);
   const [importModalOpen, setImportModalOpen] = useState(false);
+  const [lastRefreshedAt, setLastRefreshedAt] = useState<Date | null>(null);
 
   const loadDashboard = useCallback(async () => {
     setLoading(true);
@@ -65,6 +66,7 @@ export default function OverviewPage() {
       setAlerts(alRes.items);
       setIncidents(incRes.items);
       setUsers(usrRes.items);
+      setLastRefreshedAt(new Date());
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Failed to load security overview.");
     } finally {
@@ -113,6 +115,7 @@ export default function OverviewPage() {
             {selectedImportId
               ? `Scoped to import ${selectedImportId.slice(0, 8)}`
               : `Authentication telemetry, prioritized alerts, and active triage (${dataMode} mode)`}
+            {lastRefreshedAt ? ` · Refreshed ${lastRefreshedAt.toISOString().slice(11, 19)} UTC` : ""}
           </p>
         </div>
 
@@ -291,6 +294,34 @@ export default function OverviewPage() {
               </>
             )}
           </div>
+
+          {/* Highest-Priority Open Alert Shortcut */}
+          {!loading && openAlerts.length > 0 && (
+            <Card className="px-4 py-3.5 sm:px-5 flex flex-wrap items-center justify-between gap-3 border-primary/25 bg-pale/55">
+              <div className="flex items-center gap-3 min-w-0">
+                <RiskGauge risk={openAlerts[0].risk} severity={openAlerts[0].severity} />
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="text-[0.74rem] font-semibold uppercase tracking-wide text-primary">
+                      Highest-priority open alert
+                    </span>
+                    <SeverityBadge severity={openAlerts[0].severity} />
+                    <AlertStateBadge state={openAlerts[0].state} />
+                  </div>
+                  <div className="text-[0.9rem] font-semibold text-ink truncate mt-0.5">
+                    {titleCase(openAlerts[0].asset_ref)} · {openAlerts[0].rule_ids.join(" · ")} ·{" "}
+                    <span className="text-muted font-medium tabular-nums">{openAlerts[0].source_ip}</span>
+                  </div>
+                </div>
+              </div>
+              <Link href={`/investigation?alert=${encodeURIComponent(openAlerts[0].id)}`}>
+                <Button variant="primary" size="sm">
+                  Investigate top alert
+                  <ChevronRight className="h-4 w-4" />
+                </Button>
+              </Link>
+            </Card>
+          )}
 
           {/* Interactive Charts Row */}
           <div className="grid grid-cols-1 lg:grid-cols-[1.72fr_1fr] gap-5">

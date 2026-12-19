@@ -3,11 +3,14 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
 import { api, setCsrfToken } from "@/lib/api";
 import type { SessionInfo } from "@/lib/types";
+import { useSocStore } from "@/store/use-soc-store";
 
 interface AuthContextValue {
   session: SessionInfo | null;
   loading: boolean;
   isOnline: boolean;
+  authNotice: "expired" | null;
+  clearAuthNotice: () => void;
   selectedImportId: string;
   setSelectedImportId: (id: string) => void;
   login: (handle: string, password: string) => Promise<void>;
@@ -21,6 +24,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [session, setSession] = useState<SessionInfo | null>(null);
   const [loading, setLoading] = useState(true);
   const [isOnline, setIsOnline] = useState(true);
+  const [authNotice, setAuthNotice] = useState<"expired" | null>(null);
   const [selectedImportId, setSelectedImportId] = useState<string>("");
 
   const refreshSession = useCallback(async () => {
@@ -28,13 +32,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const res = await api.getSessionStatus();
       if (res.authenticated && res.session) {
         setSession(res.session);
+        setAuthNotice(null);
       } else {
-        setSession(null);
+        setSession((prev) => {
+          if (prev !== null) setAuthNotice("expired");
+          return null;
+        });
         setCsrfToken(null);
+        useSocStore.getState().resetPrivateState();
       }
     } catch {
       setSession(null);
       setCsrfToken(null);
+      useSocStore.getState().resetPrivateState();
     } finally {
       setLoading(false);
     }
@@ -55,6 +65,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const login = async (handle: string, password: string) => {
     const s = await api.login(handle, password);
+    setAuthNotice(null);
     setSession(s);
   };
 
@@ -63,8 +74,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       await api.logout();
     } finally {
       setSession(null);
+      setAuthNotice(null);
       setSelectedImportId("");
       setCsrfToken(null);
+      useSocStore.getState().resetPrivateState();
     }
   };
 
@@ -74,6 +87,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         session,
         loading,
         isOnline,
+        authNotice,
+        clearAuthNotice: () => setAuthNotice(null),
         selectedImportId,
         setSelectedImportId,
         login,

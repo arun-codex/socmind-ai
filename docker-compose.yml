@@ -49,15 +49,24 @@ services:
       ENVIRONMENT: ${ENVIRONMENT:-production}
       DATABASE_URL: postgresql+psycopg://${SOCMIND_APP_USER:-socmind_app}:${SOCMIND_APP_PASSWORD:?Set SOCMIND_APP_PASSWORD}@db:5432/${POSTGRES_DB:-socmind}
       ALLOWED_ORIGIN: ${ALLOWED_ORIGIN:-https://localhost}
+      COOKIE_NAME: ${COOKIE_NAME:-__Host-sid}
       COOKIE_SECURE: ${COOKIE_SECURE:-true}
+      DB_POOL_SIZE: ${DB_POOL_SIZE:-5}
+      DB_MAX_OVERFLOW: ${DB_MAX_OVERFLOW:-5}
+      API_INSTANCE_ID: ${API_INSTANCE_ID:-api-1}
       MODEL_ARTIFACT_PATH: ${MODEL_ARTIFACT_PATH:-}
       MODEL_EXPECTED_SHA256: ${MODEL_EXPECTED_SHA256:-}
       GEOIP_DB_PATH: ${GEOIP_DB_PATH:-}
+      INGEST_RATE_LIMIT_PER_MIN: ${INGEST_RATE_LIMIT_PER_MIN:-120}
+      ALLOWED_LATENESS_SECONDS: ${ALLOWED_LATENESS_SECONDS:-300}
       AI_ENABLED: ${AI_ENABLED:-false}
       AI_PROVIDER: ${AI_PROVIDER:-deterministic}
       AI_MODEL: ${AI_MODEL:-}
       AI_BASE_URL: ${AI_BASE_URL:-}
       AI_API_KEY: ${AI_API_KEY:-}
+      AI_ALLOWED_HOSTS: ${AI_ALLOWED_HOSTS:-127.0.0.1,localhost,host.docker.internal}
+      AI_MAX_CONCURRENCY: ${AI_MAX_CONCURRENCY:-2}
+      AI_TIMEOUT_SECONDS: ${AI_TIMEOUT_SECONDS:-20}
       AI_ALLOW_EXTERNAL_DATA: ${AI_ALLOW_EXTERNAL_DATA:-false}
     volumes:
       - ./ml/artifacts:/app/ml/artifacts:ro
@@ -69,6 +78,7 @@ services:
       interval: 10s
       timeout: 3s
       retries: 5
+    restart: unless-stopped
     networks:
       - private
 
@@ -84,6 +94,10 @@ services:
       ALLOWED_ORIGIN: ${ALLOWED_ORIGIN:-https://localhost}
       MODEL_ARTIFACT_PATH: ${MODEL_ARTIFACT_PATH:-}
       MODEL_EXPECTED_SHA256: ${MODEL_EXPECTED_SHA256:-}
+      LEASE_SECONDS: ${LEASE_SECONDS:-120}
+      LEASE_RENEW_SECONDS: ${LEASE_RENEW_SECONDS:-30}
+      WORKER_POLL_SECONDS: ${WORKER_POLL_SECONDS:-1.0}
+      GEOIP_DB_PATH: ${GEOIP_DB_PATH:-}
     volumes:
       - ./ml/artifacts:/app/ml/artifacts:ro
     depends_on:
@@ -110,8 +124,8 @@ services:
   gateway:
     image: caddy:2.8-alpine
     ports:
-      - "443:443"
-      - "80:80"
+      - "${GATEWAY_HTTPS_PORT:-443}:443"
+      - "${GATEWAY_HTTP_PORT:-80}:80"
     volumes:
       - ./infra/gateway/Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data

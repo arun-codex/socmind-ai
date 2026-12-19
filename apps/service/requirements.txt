@@ -12,3 +12,4 @@ numpy==2.2.1
 joblib==1.4.2
 pytest==8.3.4
 httpx==0.28.1
+maxminddb==2.6.2

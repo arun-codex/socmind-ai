@@ -1,5 +1,8 @@
 import { defineConfig, devices } from "@playwright/test";
 
+const BASE_URL = process.env.E2E_BASE_URL || "https://localhost:8443";
+const SPKI_LIST = process.env.E2E_SPKI_LIST || "";
+
 export default defineConfig({
   testDir: "./e2e",
   testMatch: /.*\.spec\.ts/,
@@ -10,9 +13,12 @@ export default defineConfig({
   retries: 0,
   reporter: [["list"]],
   use: {
-    baseURL: "http://localhost:3000",
+    baseURL: BASE_URL,
     trace: "off",
     viewport: { width: 1440, height: 900 },
+    launchOptions: SPKI_LIST
+      ? { args: [`--ignore-certificate-errors-spki-list=${SPKI_LIST}`] }
+      : undefined,
   },
   projects: [
     {

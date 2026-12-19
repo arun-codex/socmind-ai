@@ -1,0 +1,17 @@
+# SOCMind AI Phase 3.7 — Troubleshooting Matrix
+
+| Issue / Area | Visible Symptom | Safe Read-Only Check | Recovery Action |
+| :--- | :--- | :--- | :--- |
+| **Constrained Mode block** | `BLOCKED (CONSTRAINED MODE): C: free disk ... below 2.0 GB` | `.\scripts\p37_preflight.ps1` | Free disk space (`10–15 GB` target for heavy work) outside the agent run. Do **not** delete project DB volumes. |
+| **Docker unavailable** | `Docker is unavailable in WSL2 'Ubuntu'` | `wsl -d Ubuntu -u root -- docker info` | Start WSL2/Docker service, then re-run `.\scripts\p37_preview.ps1 -Action status`. |
+| **Reserved port collision** | `REFUSED: Port 8444/8081 is reserved` or `PORT COLLISION` | `Get-NetTCPConnection -State Listen -LocalPort 8443,8444,8445` | Leave preserved stacks on `8443`/`8444`; use a free port (default `8445`/`8082`) for `socmind_p37_lab`. |
+| **Missing private config** | `Missing private config ...\private\.env.p37` | `.\scripts\p37_preview.ps1 -Action status` | Run `.\scripts\p37_preview.ps1 -Action setup` explicitly outside Constrained Mode to prepare isolated credentials. |
+| **Browser TLS warning** | `NET::ERR_CERT_AUTHORITY_INVALID` on `https://localhost:8444/` | `wsl -d Ubuntu -u root -- bash ".../get_spki.sh"` | Expected for untrusted local Caddy CA. Verify fingerprint in `docs/phase-3.6/LOCAL_PREVIEW.md`. Never click through silently on untrusted hosts; add Current-User trust only with explicit approval and remove by thumbprint after viva. |
+| **Invalid login (`401`)** | `Invalid staff handle or password.` | Check workspace badge on login screen (`p36-api` vs `p37-lab`) | Confirm you are on the right port and using that project's own handle (`p36_admin`/`p36_analyst` for `8444`). Generic error intentionally hides whether handle exists or is inactive. |
+| **Login rate limit (`429`)** | `Too many sign-in attempts. Wait Ns and try again.` | Check browser countdown / `Retry-After` response header | Wait for the server-provided `Retry-After` countdown to reach zero before submitting again. |
+| **API unavailable (`502/503`)** | `API unavailable` pill on login screen | `.\scripts\p36_preview.ps1 -Action status` | Wait 30 seconds if PostgreSQL/API is still starting, then reload. |
+| **Stale / expired session** | `Your previous session expired. Sign in again to continue.` | Open DevTools Network → `/api/v1/session/status` | Sign in again; logout and expiry automatically clear private in-memory event buffers and Copilot context. |
+| **Forgotten local password** | Cannot sign in to a local teaching-lab handle | Verify active `API_INSTANCE_ID` via `/api/v1/health` | Run `python -m socmind_service.account_recovery --handle <handle> --confirm-project <instance-id>` interactively on the host/container. |
+| **Detection worker delay** | Uploaded CSV stays `queued` or live alert count lags | `docker compose --project-name <name> ps worker` | Confirm `worker-1` and `worker-2` are `Up`; check worker logs without printing env vars. |
+| **SSE stream paused / offline** | Monitoring badge shows `Paused (+N new)`, `Reconnecting`, or `Offline` | Check network indicator and `Updated HH:MM:SS UTC` | Click **Resume** to drain queued rows safely; backend ingestion continues while display is paused. |
+| **Stray `HTTP` file in repo** | `git status` shows untracked 0-byte `HTTP` | `Get-Item "c:\User\New folder\HTTP"` | Left untouched intentionally per baseline preservation rule. |

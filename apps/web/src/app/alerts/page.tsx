@@ -106,6 +106,38 @@ function AlertsContent() {
     void loadAlerts();
   }, [loadAlerts]);
 
+  // Restore scroll position when returning to the same filtered Alerts view
+  const scrollKey = `socmind:alerts:scroll:${searchParams.toString()}:${dataMode}`;
+  useEffect(() => {
+    if (loading) return;
+    try {
+      const saved = sessionStorage.getItem(scrollKey);
+      if (saved) {
+        const y = Number(saved);
+        if (Number.isFinite(y) && y > 0) {
+          requestAnimationFrame(() => window.scrollTo({ top: y, behavior: "auto" }));
+        }
+      }
+    } catch {
+      // ignore storage unavailable
+    }
+  }, [loading, scrollKey]);
+
+  useEffect(() => {
+    const saveScroll = () => {
+      try {
+        sessionStorage.setItem(scrollKey, String(Math.round(window.scrollY)));
+      } catch {
+        // ignore storage unavailable
+      }
+    };
+    window.addEventListener("scroll", saveScroll, { passive: true });
+    return () => {
+      saveScroll();
+      window.removeEventListener("scroll", saveScroll);
+    };
+  }, [scrollKey]);
+
   const handleLoadMore = async () => {
     if (!nextCursor) return;
     setLoadingMore(true);

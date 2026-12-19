@@ -47,15 +47,45 @@ class Settings(BaseSettings):
     geoip_db_path: str = ""
     geoip_cache_ttl_hours: int = 24
 
+    # Database pool budget (sized explicitly for 1 vs 2 API processes + workers)
+    db_pool_size: int = 5
+    db_max_overflow: int = 5
+    api_instance_id: str = "api-1"
+
     # Optional AI Copilot configuration (external AI disabled by default)
     ai_enabled: bool = False
-    ai_provider: Literal["deterministic", "ollama", "openai"] = "deterministic"
+    ai_provider: Literal["deterministic", "ollama", "openai", "gemini"] = "deterministic"
     ai_model: str = ""
     ai_base_url: str = ""
     ai_api_key: str = ""
     ai_timeout_seconds: int = 20
+    ai_connect_timeout_seconds: int = 5
+    ai_queue_wait_seconds: float = 3.0
+    ai_max_concurrency: int = 2
     ai_max_output_tokens: int = 900
+    ai_allowed_hosts: str = "127.0.0.1,localhost,host.docker.internal"
     ai_allow_external_data: bool = False
+
+    # Optional Google Gemini API configuration (Phase 3.8 — strictly verified_demo_only, zero calls by default)
+    gemini_enabled: bool = False
+    gemini_data_scope: Literal["verified_demo_only"] = "verified_demo_only"
+    gemini_model: str = "gemini-3.1-flash-lite"
+    gemini_api_key: str = ""
+    gemini_api_key_file: str = ""
+    gemini_api_revision: str = "2026-05-20"
+    gemini_connect_timeout_seconds: float = 3.0
+    gemini_total_timeout_seconds: float = 15.0
+    gemini_max_output_tokens: int = 512
+    gemini_max_request_bytes: int = 8192
+    gemini_max_response_bytes: int = 131072
+    gemini_max_concurrent: int = 1
+    gemini_max_calls_per_run: int = 0
+    gemini_max_calls_per_day: int = 0
+    # Server-owned SHA-256 digests of built-in immutable demo.csv and demo.json fixtures
+    gemini_trusted_fixture_digests: str = (
+        "51ea5b322eb33d4a6665f209db788fb099f095fcf52586e6cbb2b4de0ccecab0,"
+        "fb1cd43b27895837b57be03f8af9f9add8b955f4964aea066ce21f05e3ac61a9"
+    )
 
     # Seed settings (credentials must be supplied via environment; never hardcoded in source)
     seed_admin_handle: str = "admin"

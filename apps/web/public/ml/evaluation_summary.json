@@ -132,7 +132,7 @@
     "reason": "random_forest improved validation Precision@10 by +0.0500 (>= +0.05) and preserved critical-asset top-10 count (3.17 vs 2.83).",
     "artifact": {
       "model_version": "socmind-random_forest-v1",
-      "path": "ml\\artifacts\\socmind-random_forest-v1.joblib",
+      "path": "ml/artifacts/socmind-random_forest-v1.joblib",
       "sha256": "e0a16b6fea27d16b49274fb4b04e28d8f63796b6823d3d8a5509dbac9e721449"
     }
   },

@@ -6,11 +6,12 @@ import asyncio
 import json
 import uuid
 from collections import defaultdict
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import and_, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from socmind_service.config import get_settings
@@ -91,28 +92,73 @@ def correlate_source_events(
     assets = db.scalars(select(Asset)).all()
     asset_map = {a.asset_ref: a.critical for a in assets}
     now = datetime.now(timezone.utc)
+    settings = get_settings()
+    cp_name = f"ingest_{data_mode}_{source_id}"
+    cp = db.get(StreamCheckpoint, cp_name)
+    watermark_ts = cp.last_event_time.astimezone(timezone.utc) if cp and cp.last_event_time else None
 
     # Identify distinct (source_ip, asset_ref, 5-min window) partitions touched by incoming events
     windows: set[tuple[str, str, datetime]] = set()
     for ev in new_events:
         windows.add((str(ev.source_ip), ev.asset_ref, floor_five_minutes_utc(ev.occurred_at)))
 
+    min_win = min(w[2] for w in windows)
+    max_win = max(w[2] for w in windows)
+    max_win_end = datetime.fromtimestamp(max_win.timestamp() + 300, tz=timezone.utc)
+
+    # Single batch prefetch of all events & existing alerts across touched windows
+    all_window_events = db.scalars(
+        select(Event)
+        .where(
+            Event.source_id == source_id,
+            Event.occurred_at >= min_win,
+            Event.occurred_at < max_win_end,
+        )
+        .order_by(Event.occurred_at.asc(), Event.event_ref.asc())
+    ).all()
+    grouped_rows: dict[tuple[str, str, datetime], list[Event]] = defaultdict(list)
+    for e in all_window_events:
+        key = (str(e.source_ip), e.asset_ref, floor_five_minutes_utc(e.occurred_at))
+        if key in windows:
+            grouped_rows[key].append(e)
+
+    existing_alerts_map: dict[tuple[str, str, datetime], Alert] = {
+        (str(a.source_ip), a.asset_ref, a.window_start.astimezone(timezone.utc)): a
+        for a in db.scalars(
+            select(Alert)
+            .where(
+                Alert.import_id.is_(None),
+                Alert.source_id == source_id,
+                Alert.window_start >= min_win,
+                Alert.window_start <= max_win,
+            )
+            .with_for_update()
+        ).all()
+    }
+
     touched_alerts: list[Alert] = []
     for source_ip, asset_ref, win_start in sorted(windows, key=lambda x: x[2]):
         win_end = datetime.fromtimestamp(win_start.timestamp() + 300, tz=timezone.utc)
-        # Load all events in this (source_id, source_ip, asset_ref, window) so out-of-order/late events
-        # correlate smoothly across batches
-        group_rows = db.scalars(
-            select(Event)
-            .where(
-                Event.source_id == source_id,
-                Event.source_ip == source_ip,
-                Event.asset_ref == asset_ref,
-                Event.occurred_at >= win_start,
-                Event.occurred_at < win_end,
-            )
-            .order_by(Event.occurred_at.asc(), Event.event_ref.asc())
-        ).all()
+        group_rows = grouped_rows.get((source_ip, asset_ref, win_start), [])
+        existing_alert = existing_alerts_map.get((source_ip, asset_ref, win_start))
+
+        # Enforce configurable allowed lateness against event-time watermark when updating an existing window
+        if (
+            existing_alert is not None
+            and watermark_ts is not None
+            and win_end < (watermark_ts - timedelta(seconds=settings.allowed_lateness_seconds))
+        ):
+            for ev in new_events:
+                if (
+                    str(ev.source_ip) == source_ip
+                    and ev.asset_ref == asset_ref
+                    and floor_five_minutes_utc(ev.occurred_at) == win_start
+                ):
+                    ev.processing_status = "processed"
+                    meta = dict(ev.metadata_json or {})
+                    meta["late_outside_window"] = True
+                    ev.metadata_json = meta
+            continue
 
         ev_inputs = [
             EventInput(
@@ -140,33 +186,40 @@ def correlate_source_events(
             e.country_code = geo.country_code
             e.severity = "critical" if cand.risk >= 90 else "high" if cand.risk >= 70 else "medium"
 
-        # Check if an alert already exists for this exact episode (import_id IS NULL & source_id matches)
-        existing_alert = db.scalar(
-            select(Alert)
-            .where(
-                Alert.import_id.is_(None),
-                Alert.source_id == source_id,
-                Alert.source_ip == source_ip,
-                Alert.asset_ref == asset_ref,
-                Alert.window_start == win_start,
-            )
-            .with_for_update()
-        )
-
         if existing_alert is not None:
-            # Update facts/rules/score while preserving analyst state, owner, incident_id, and disposition!
-            existing_alert.rule_ids = cand.rule_ids
-            existing_alert.facts = cand.facts
-            existing_alert.rule_points = cand.rule_points
-            existing_alert.model_version = cand.model_version
-            existing_alert.model_score = cand.model_score
-            existing_alert.risk = cand.risk
-            existing_alert.country_code = geo.country_code
-            existing_alert.version += 1
-            existing_alert.updated_at = now
+            if existing_alert.state in ("resolved", "false_positive"):
+                # Closed investigation policy: preserve verdict, disposition, and score; link new evidence & notify
+                facts_copy = dict(existing_alert.facts or {})
+                facts_copy["late_evidence_after_close"] = int(facts_copy.get("late_evidence_after_close", 0)) + 1
+                facts_copy["last_late_event_at"] = now.isoformat()
+                existing_alert.facts = facts_copy
+                existing_alert.version += 1
+                existing_alert.updated_at = now
+                emit_notification(
+                    db,
+                    ntype="late_evidence_closed",
+                    severity="medium",
+                    title=f"Late evidence arrived on closed alert ({asset_ref})",
+                    summary="New events matched a resolved/false-positive window; verdict preserved and evidence linked.",
+                    data_mode=data_mode,
+                    target_type="alert",
+                    target_id=str(existing_alert.id),
+                    dedupe_key=f"late:{existing_alert.id}:{len(group_rows)}",
+                )
+            else:
+                # Update facts/rules/score while preserving analyst state, owner, incident_id, and disposition!
+                existing_alert.rule_ids = cand.rule_ids
+                existing_alert.facts = cand.facts
+                existing_alert.rule_points = cand.rule_points
+                existing_alert.model_version = cand.model_version
+                existing_alert.model_score = cand.model_score
+                existing_alert.risk = cand.risk
+                existing_alert.country_code = geo.country_code
+                existing_alert.version += 1
+                existing_alert.updated_at = now
             alert_obj = existing_alert
         else:
-            alert_obj = Alert(
+            created = Alert(
                 id=uuid.uuid4(),
                 import_id=None,
                 source_id=source_id,
@@ -188,22 +241,47 @@ def correlate_source_events(
                 created_at=now,
                 updated_at=now,
             )
-            db.add(alert_obj)
-            db.flush()
-
-            if cand.risk >= 70:
-                sev_label = "critical" if cand.risk >= 90 else "high"
-                emit_notification(
-                    db,
-                    ntype=f"{sev_label}_alert",
-                    severity=sev_label,
-                    title=f"New {sev_label} alert on {asset_ref}",
-                    summary=f"Rules {', '.join(cand.rule_ids)} triggered (risk {cand.risk}/100).",
-                    data_mode=data_mode,
-                    target_type="alert",
-                    target_id=str(alert_obj.id),
-                    dedupe_key=f"alert:{alert_obj.id}",
+            try:
+                with db.begin_nested():
+                    db.add(created)
+                    db.flush()
+                alert_obj = created
+                if cand.risk >= 70:
+                    sev_label = "critical" if cand.risk >= 90 else "high"
+                    emit_notification(
+                        db,
+                        ntype=f"{sev_label}_alert",
+                        severity=sev_label,
+                        title=f"New {sev_label} alert on {asset_ref}",
+                        summary=f"Rules {', '.join(cand.rule_ids)} triggered (risk {cand.risk}/100).",
+                        data_mode=data_mode,
+                        target_type="alert",
+                        target_id=str(alert_obj.id),
+                        dedupe_key=f"alert:{alert_obj.id}",
+                    )
+            except IntegrityError:
+                # Concurrent insert won the race on uq_alerts_live_group; reload and attach links
+                alert_obj = db.scalar(
+                    select(Alert)
+                    .where(
+                        Alert.import_id.is_(None),
+                        Alert.source_id == source_id,
+                        Alert.source_ip == source_ip,
+                        Alert.asset_ref == asset_ref,
+                        Alert.window_start == win_start,
+                    )
+                    .with_for_update()
                 )
+                assert alert_obj is not None
+                if alert_obj.state not in ("resolved", "false_positive"):
+                    alert_obj.rule_ids = cand.rule_ids
+                    alert_obj.facts = cand.facts
+                    alert_obj.rule_points = cand.rule_points
+                    alert_obj.model_version = cand.model_version
+                    alert_obj.model_score = cand.model_score
+                    alert_obj.risk = cand.risk
+                    alert_obj.version += 1
+                    alert_obj.updated_at = now
 
         # Link any unlinked events in this group via alert_events
         existing_links = set(
@@ -211,29 +289,39 @@ def correlate_source_events(
         )
         for ev in group_rows:
             if ev.id not in existing_links:
-                db.add(AlertEvent(import_id=None, alert_id=alert_obj.id, event_id=ev.id))
+                try:
+                    with db.begin_nested():
+                        db.add(AlertEvent(import_id=None, alert_id=alert_obj.id, event_id=ev.id))
+                        db.flush()
+                except IntegrityError:
+                    pass
 
         db.flush()
         db.refresh(alert_obj)
         touched_alerts.append(alert_obj)
 
-    # Update durable stream checkpoint
-    last_ev = max(new_events, key=lambda e: e.ingested_at)
-    cp_name = f"ingest_{data_mode}"
-    cp = db.get(StreamCheckpoint, cp_name)
+    # Advance monotonic event-time watermark + durable stream checkpoint
+    last_ev = max(new_events, key=lambda e: (e.occurred_at, e.ingested_at))
+    ev_time_utc = last_ev.occurred_at.astimezone(timezone.utc)
     if cp is None:
-        db.add(
-            StreamCheckpoint(
-                stream_name=cp_name,
-                last_event_time=last_ev.ingested_at,
-                last_event_id=last_ev.id,
-                events_processed=len(new_events),
-                updated_at=now,
-            )
-        )
+        try:
+            with db.begin_nested():
+                db.add(
+                    StreamCheckpoint(
+                        stream_name=cp_name,
+                        last_event_time=ev_time_utc,
+                        last_event_id=last_ev.id,
+                        events_processed=len(new_events),
+                        updated_at=now,
+                    )
+                )
+                db.flush()
+        except IntegrityError:
+            pass
     else:
-        cp.last_event_time = last_ev.ingested_at
-        cp.last_event_id = last_ev.id
+        if cp.last_event_time is None or ev_time_utc > cp.last_event_time.astimezone(timezone.utc):
+            cp.last_event_time = ev_time_utc
+            cp.last_event_id = last_ev.id
         cp.events_processed += len(new_events)
         cp.updated_at = now
 

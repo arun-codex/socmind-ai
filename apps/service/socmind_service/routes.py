@@ -9,8 +9,8 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any
 
-from fastapi import APIRouter, Depends, File, Query, Request, Response, UploadFile
-from sqlalchemy import and_, delete, func, or_, select, text
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Response, UploadFile
+from sqlalchemy import and_, case, delete, func, or_, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -130,8 +130,34 @@ def _client_ip(request: Request) -> str:
 
 @router.get("/health", tags=["system"])
 def health(db: Session = Depends(get_db)) -> dict[str, Any]:
+    from socmind_service.geoip import get_mmdb_info
+
+    settings = get_settings()
     db.execute(text("SELECT 1"))
-    return {"status": "ok", "ml": model_runtime.status()}
+    mmdb = get_mmdb_info()
+    provider_label = (
+        "Rules explanation"
+        if not settings.ai_enabled or settings.ai_provider == "deterministic"
+        else f"{settings.ai_provider} · {settings.ai_model or 'unconfigured'}"
+    )
+    return {
+        "status": "ok",
+        "service": "socmind-ai",
+        "api_instance": settings.api_instance_id,
+        "db_ready": True,
+        "ml": model_runtime.status(),
+        "geoip": {
+            "available": bool(mmdb.get("available")),
+            "database_type": mmdb.get("database_type") or "none",
+            "build_date_utc": mmdb.get("build_date_utc"),
+        },
+        "copilot": {
+            "ai_enabled": settings.ai_enabled,
+            "provider": settings.ai_provider if settings.ai_enabled else "deterministic",
+            "provider_label": provider_label,
+            "allow_external_data": settings.ai_allow_external_data,
+        },
+    }
 
 
 @router.get("/ml/status", tags=["system"])
@@ -151,8 +177,19 @@ def login(body: LoginIn, request: Request, response: Response, db: Session = Dep
     rid = get_request_id(request)
     ip = _client_ip(request)
 
-    if not rate_limiter.check(f"login:{body.handle}:{ip}", settings.login_rate_limit_per_min, 60):
-        raise api_error(429, "RATE_LIMITED", "Too many login attempts. Please wait a minute.", request)
+    rate_key = f"login:{body.handle}:{ip}"
+    if not rate_limiter.check(rate_key, settings.login_rate_limit_per_min, 60):
+        retry_sec = rate_limiter.retry_after(rate_key, 60) or 60
+        raise HTTPException(
+            status_code=429,
+            detail={
+                "code": "RATE_LIMITED",
+                "message": f"Too many sign-in attempts. Wait {retry_sec} seconds and try again.",
+                "request_id": str(rid),
+                "retry_after_seconds": retry_sec,
+            },
+            headers={"Retry-After": str(retry_sec)},
+        )
 
     user = db.scalar(select(User).where(User.handle == body.handle))
     if user is None or not user.active or not verify_password(user.password_hash, body.password):
@@ -190,7 +227,9 @@ def get_session_status(request: Request, db: Session = Depends(get_db)) -> dict[
     """Non-erroring session probe for browser boot (avoids 401 console noise)."""
     from socmind_service.security import get_cookie_name
     cookie_name = get_cookie_name()
-    raw_sid = request.cookies.get(cookie_name) or request.cookies.get("__Host-sid") or request.cookies.get("socmind_sid")
+    raw_sid = request.cookies.get(cookie_name)
+    if not raw_sid and cookie_name in ("__Host-sid", "socmind_sid"):
+        raw_sid = request.cookies.get("__Host-sid") or request.cookies.get("socmind_sid")
     if not raw_sid:
         return {"authenticated": False}
     from socmind_service.security import digest_token
@@ -557,50 +596,72 @@ def get_overview(
         alert_filters.append(Alert.window_start < to_utc)
         event_filters.append(Event.occurred_at < to_utc)
 
-    matching_alerts = db.scalars(select(Alert).where(*alert_filters)).all()
-    total_alerts = len(matching_alerts)
+    alert_agg_rows = db.execute(
+        select(
+            Alert.severity,
+            Alert.state,
+            func.count(Alert.id).label("cnt"),
+        )
+        .where(*alert_filters)
+        .group_by(Alert.severity, Alert.state)
+    ).all()
+    total_alerts = 0
+    open_high_critical = 0
     open_states = {"new", "investigating", "escalated"}
-    open_high_critical = sum(
-        1 for a in matching_alerts if a.state in open_states and a.severity in ("high", "critical")
-    )
-
     by_severity = {"critical": 0, "high": 0, "medium": 0, "low": 0, "informational": 0}
-    incident_ids = set()
-    for a in matching_alerts:
-        by_severity[a.severity] = by_severity.get(a.severity, 0) + 1
-        if a.incident_id is not None:
-            incident_ids.add(a.incident_id)
+    for sev, st, cnt in alert_agg_rows:
+        c = int(cnt or 0)
+        total_alerts += c
+        by_severity[sev] = by_severity.get(sev, 0) + c
+        if st in open_states and sev in ("high", "critical"):
+            open_high_critical += c
 
-    open_incidents = 0
-    if incident_ids:
-        open_incidents = db.scalar(
-            select(func.count()).select_from(Incident).where(
-                Incident.id.in_(incident_ids),
-                Incident.state.in_(["open", "investigating"]),
-            )
-        ) or 0
+    open_incidents = db.scalar(
+        select(func.count(func.distinct(Incident.id)))
+        .select_from(Incident)
+        .join(Alert, Alert.incident_id == Incident.id)
+        .where(*alert_filters, Incident.state.in_(["open", "investigating"]))
+    ) or 0
 
-    events_rows = db.scalars(
-        select(Event).where(*event_filters).order_by(Event.occurred_at.asc(), Event.event_ref.asc())
+    dialect_name = db.bind.dialect.name if db.bind is not None else "postgresql"
+    if dialect_name == "sqlite":
+        bucket_expr = func.strftime("%Y-%m-%dT%H:%M:00+00:00", Event.occurred_at)
+    else:
+        bucket_expr = func.date_trunc("minute", Event.occurred_at)
+
+    timeline_rows = db.execute(
+        select(
+            bucket_expr.label("bucket"),
+            func.sum(case((Event.outcome == "failure", 1), else_=0)).label("failure_cnt"),
+            func.sum(case((Event.outcome == "success", 1), else_=0)).label("success_cnt"),
+            func.count(Event.id).label("total_cnt"),
+        )
+        .where(*event_filters)
+        .group_by(bucket_expr)
+        .order_by(bucket_expr.asc())
     ).all()
 
-    # Build chronological minute/window buckets for timeline chart
-    buckets: dict[str, dict[str, Any]] = {}
-    for ev in events_rows:
-        ts = ev.occurred_at.astimezone(timezone.utc)
-        # Bucket by 1-minute UTC slice (or 5s if compact batch <= 10 min)
-        key = ts.replace(second=0, microsecond=0).isoformat()
-        if key not in buckets:
-            buckets[key] = {"timestamp": key, "failure": 0, "success": 0, "total": 0}
-        buckets[key][ev.outcome] += 1
-        buckets[key]["total"] += 1
+    timeline: list[dict[str, Any]] = []
+    for bucket, fail_cnt, succ_cnt, total_cnt in timeline_rows:
+        if isinstance(bucket, datetime):
+            key = bucket.astimezone(timezone.utc).replace(second=0, microsecond=0).isoformat()
+        else:
+            key = str(bucket)
+        timeline.append(
+            {
+                "timestamp": key,
+                "failure": int(fail_cnt or 0),
+                "success": int(succ_cnt or 0),
+                "total": int(total_cnt or 0),
+            }
+        )
 
     return MetricsOut(
         total_alerts=total_alerts,
         open_high_critical=open_high_critical,
         open_incidents=open_incidents,
         by_severity=by_severity,
-        timeline=list(buckets.values()),
+        timeline=timeline,
     )
 
 

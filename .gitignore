@@ -24,6 +24,10 @@ test-results/
 playwright-report/
 blob-report/
 
+# Phase 3.5 isolated test artifacts
+artifacts/
+ml_tmp/
+
 # OS
 .DS_Store
 Thumbs.db

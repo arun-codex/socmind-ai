@@ -211,6 +211,14 @@ class Event(Base):
         Index("event_window", "import_id", "source_ip", "asset_ref", "occurred_at"),
         Index("idx_events_stream", "data_mode", "ingested_at", "id"),
         Index("idx_events_source_ref", "source_id", "event_ref"),
+        Index(
+            "idx_events_live_window",
+            "source_id",
+            "source_ip",
+            "asset_ref",
+            "occurred_at",
+            postgresql_where=text("source_id IS NOT NULL"),
+        ),
     )
 
 
@@ -364,6 +372,7 @@ class Alert(Base):
             unique=True,
             postgresql_where=text("import_id IS NULL AND source_id IS NOT NULL"),
         ),
+        Index("idx_alerts_mode_risk", "data_mode", "risk", "window_start"),
     )
 
 

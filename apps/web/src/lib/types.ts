@@ -276,8 +276,14 @@ export interface ThreatMapData {
 export interface CopilotStatus {
   ai_enabled: boolean;
   provider: string;
+  provider_label?: string;
   model: string;
   allow_external_data: boolean;
+  max_concurrency?: number;
+  geoip?: {
+    available: boolean;
+    database_type: string;
+  };
   disclosure: string;
 }
 
@@ -352,5 +358,102 @@ export interface ApiErrorPayload {
   code: string;
   message: string;
   request_id?: string;
+  retry_after_seconds?: number;
   rows?: Array<{ row?: number; field?: string; message: string }>;
+}
+
+export interface GeminiAllowance {
+  run_cap: number;
+  run_used: number;
+  run_remaining: number;
+  daily_cap: number;
+  daily_used: number;
+  daily_remaining: number;
+}
+
+export interface CopilotPreviewResponse {
+  request_id: string;
+  eligible: boolean;
+  reason_code: string | null;
+  requested_provider: "gemini" | "deterministic";
+  model: string;
+  data_scope: string;
+  alert_id: string;
+  alert_version: number;
+  summary: {
+    intent: "explain_alert" | "why_score" | "next_check";
+    language: "en" | "hinglish";
+    level: "beginner" | "analyst";
+    allowed_checks: string[];
+    facts: {
+      F1: { failures: number; failed_accounts: number; group_failure_span_s: number };
+      F2: { success_after_r1: boolean; seconds_from_first_matching_r1_to_success: number | null };
+      F3: { rules: string[] };
+      F4: { base: number; breadth: number; critical_asset: number; volume: number; score: number };
+    };
+  };
+  preview_token: string | null;
+  expires_at: string | null;
+  allowance: GeminiAllowance;
+  disclosure: string;
+}
+
+export interface CopilotAskResponse {
+  request_id: string;
+  outcome: "local" | "gemini_checked" | "local_fallback" | "abstained";
+  requested_provider: string;
+  served_by: string;
+  label: string;
+  reason_code: string | null;
+  alert_id: string;
+  alert_version: number;
+  local_explanation: {
+    observation: string;
+    why_score: string;
+    uncertainty: string;
+    next_step: string;
+    recommended_check: string;
+    local_question: string;
+    score_equation: string;
+    intent: string;
+    score_mode: string;
+  };
+  gemini_suggestion: {
+    focus: string;
+    check: string;
+    check_meaning: string;
+    evidence_refs: string[];
+    question: string;
+    assessment: string;
+    model_reported: string | null;
+    usage: { input_tokens?: number; output_tokens?: number; total_tokens?: number } | null;
+    local_fallback_question: string;
+  } | null;
+  evidence_links: Array<{ ref_type: string; ref_id: string; label: string }>;
+  model_configured: string;
+  model_reported: string | null;
+  attempted: boolean;
+  latency_ms: number;
+  usage: { input_tokens?: number; output_tokens?: number; total_tokens?: number } | null;
+  allowance: GeminiAllowance;
+}
+
+export interface AdminCopilotStatus {
+  ai_enabled: boolean;
+  ai_provider: string;
+  gemini_enabled: boolean;
+  allow_external_data: boolean;
+  data_scope: string;
+  model_configured: string;
+  api_revision: string;
+  key_present: boolean;
+  available_to_test: boolean;
+  unavailable_reason: string | null;
+  in_flight: number;
+  allowance: GeminiAllowance;
+  last_success_at: string | null;
+  last_outcome: string | null;
+  last_latency_ms: number | null;
+  last_model_reported: string | null;
+  recent_errors: Array<{ at_utc: string; code: string; category: string }>;
 }

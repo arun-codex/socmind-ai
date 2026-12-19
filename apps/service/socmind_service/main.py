@@ -11,6 +11,7 @@ from fastapi.responses import JSONResponse
 
 from socmind_service.db import Base, get_engine, session_scope
 from socmind_service.routes import router
+from socmind_service.routes_gemini import router_gemini
 from socmind_service.routes_phase3 import router_v3
 from socmind_service.security import get_request_id
 from socmind_service.seed import ensure_seed_data
@@ -40,7 +41,11 @@ async def security_and_request_id_middleware(request: Request, call_next):
     rid = uuid.uuid4()
     request.state.request_id = rid
     response = await call_next(request)
+    import os
+    from socmind_service.config import get_settings
+
     response.headers["X-Request-ID"] = str(rid)
+    response.headers["X-SOCMind-Instance"] = f"{get_settings().api_instance_id}:{os.getpid()}"
     response.headers["X-Content-Type-Options"] = "nosniff"
     if request.url.path.startswith("/api/v1"):
         response.headers["Cache-Control"] = "no-store"
@@ -59,7 +64,9 @@ async def http_exception_handler(request: Request, exc: HTTPException) -> JSONRe
             "message": str(exc.detail),
             "request_id": rid,
         }
-    return JSONResponse(status_code=exc.status_code, content=payload, headers={"Cache-Control": "no-store"})
+    resp_headers = dict(exc.headers or {})
+    resp_headers["Cache-Control"] = "no-store"
+    return JSONResponse(status_code=exc.status_code, content=payload, headers=resp_headers)
 
 
 @app.exception_handler(RequestValidationError)
@@ -83,3 +90,4 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
 
 app.include_router(router)
 app.include_router(router_v3)
+app.include_router(router_gemini)

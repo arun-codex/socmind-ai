@@ -295,7 +295,7 @@ def main() -> None:
         sha256 = hashlib.sha256(artifact_path.read_bytes()).hexdigest()
         artifact_info = {
             "model_version": model_version,
-            "path": str(artifact_path.relative_to(ROOT)),
+            "path": artifact_path.relative_to(ROOT).as_posix(),
             "sha256": sha256,
         }
 

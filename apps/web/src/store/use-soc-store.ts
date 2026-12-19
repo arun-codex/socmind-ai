@@ -27,6 +27,7 @@ interface SocStoreState {
   pushLiveEvent: (ev: LiveEventItem) => void;
   setLiveEvents: (evs: LiveEventItem[]) => void;
   clearLiveEvents: () => void;
+  resetPrivateState: () => void;
 }
 
 const MAX_LIVE_BUFFER = 200;
@@ -54,4 +55,12 @@ export const useSocStore = create<SocStoreState>((set) => ({
     }),
   setLiveEvents: (evs) => set({ liveEvents: evs.slice(0, MAX_LIVE_BUFFER) }),
   clearLiveEvents: () => set({ liveEvents: [] }),
+  resetPrivateState: () =>
+    set({
+      dataMode: "demo",
+      copilotOpen: false,
+      copilotContext: null,
+      streamPaused: false,
+      liveEvents: [],
+    }),
 }));

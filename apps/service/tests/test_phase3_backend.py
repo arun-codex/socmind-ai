@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -22,8 +23,14 @@ FIXTURES = Path(__file__).resolve().parents[3] / "tests" / "fixtures"
 
 @pytest.fixture()
 def p3_client(tmp_path, monkeypatch):
-    db_file = tmp_path / "test_p3.db"
-    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{db_file}")
+    pg_url = os.environ.get("TEST_DATABASE_URL", "").strip()
+    if pg_url:
+        db_url = pg_url
+    else:
+        db_file = tmp_path / "test_p3.db"
+        db_url = f"sqlite:///{db_file}"
+
+    monkeypatch.setenv("DATABASE_URL", db_url)
     monkeypatch.setenv("COOKIE_SECURE", "false")
     monkeypatch.setenv("MODEL_ARTIFACT_PATH", "")
     monkeypatch.setenv("AI_ENABLED", "false")
@@ -31,8 +38,11 @@ def p3_client(tmp_path, monkeypatch):
     get_settings.cache_clear()
     rate_limiter.reset()
 
-    configure_database(f"sqlite:///{db_file}")
+    configure_database(db_url)
     engine = get_engine()
+    if pg_url:
+        assert engine.dialect.name == "postgresql", f"Expected postgresql dialect, got {engine.dialect.name}"
+        Base.metadata.drop_all(engine)
     Base.metadata.create_all(engine)
     with session_scope() as db:
         ensure_seed_data(db, admin_password="AdminLab!2026", analyst_password="AnalystLab!2026")

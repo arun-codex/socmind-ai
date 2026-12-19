@@ -13,6 +13,7 @@ import {
   FileText,
   FlaskConical,
   FolderKanban,
+  Gauge,
   Globe2,
   HeartPulse,
   LayoutDashboard,
@@ -68,7 +69,13 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const [openAlerts, setOpenAlerts] = useState<Alert[]>([]);
   const [unreadNotifs, setUnreadNotifs] = useState(0);
   const [recentNotifs, setRecentNotifs] = useState<NotificationItem[]>([]);
-  const [healthData, setHealthData] = useState<{ status: string; ml: MLStatus } | null>(null);
+  const [healthData, setHealthData] = useState<{
+    status: string;
+    api_instance?: string;
+    ml: MLStatus;
+    geoip?: { available: boolean; database_type: string; build_date_utc?: string | null };
+    copilot?: { ai_enabled: boolean; provider: string; provider_label: string; allow_external_data: boolean };
+  } | null>(null);
 
   useEffect(() => {
     if ("serviceWorker" in navigator) {
@@ -190,6 +197,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     {
       title: "Security Operations",
       items: [
+        { href: "/investigation", label: "Investigation", icon: Activity },
         { href: "/alerts", label: "Alerts", icon: ShieldAlert, count: openAlerts.length },
         { href: "/incidents", label: "Incidents", icon: FolderKanban },
         { href: "/events", label: "Event Explorer", icon: Logs },
@@ -202,6 +210,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         { href: "/copilot", label: "AI Copilot", icon: Bot },
         { href: "/rules", label: "Detection Rules", icon: ScanLine },
         { href: "/ml", label: "ML Evaluation", icon: FlaskConical },
+        { href: "/benchmarks", label: "Benchmarks", icon: Gauge },
       ],
     },
     {
@@ -636,6 +645,24 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             <span className="text-muted">ML Scoring Mode</span>
             <b className="text-ink">{healthData?.ml.mode || "rules_only"}</b>
           </div>
+          <div className="flex justify-between">
+            <span className="text-muted">Copilot Provider</span>
+            <b className="text-ink">{healthData?.copilot?.provider_label || "Rules explanation"}</b>
+          </div>
+          <div className="flex justify-between">
+            <span className="text-muted">Local GeoIP MMDB</span>
+            <b className="text-ink">
+              {healthData?.geoip?.available
+                ? `${healthData.geoip.database_type}`
+                : "Offline fallback"}
+            </b>
+          </div>
+          {session.user.role === "admin" && healthData?.api_instance && (
+            <div className="flex justify-between">
+              <span className="text-muted">API Instance</span>
+              <b className="text-ink tabular-nums">{healthData.api_instance}</b>
+            </div>
+          )}
           <div className="flex justify-between">
             <span className="text-muted">Active Data Mode</span>
             <b className="text-ink">{titleCase(dataMode)}</b>

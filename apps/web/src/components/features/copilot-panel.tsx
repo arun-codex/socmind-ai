@@ -91,9 +91,16 @@ export function CopilotWorkspace({ compactDrawer = false, onCloseDrawer }: Copil
   }, [loadList]);
 
   useEffect(() => {
+    if (copilotContext?.id || copilotContext?.type) {
+      abortRef.current?.abort();
+      setStreamingText("");
+    }
     if (copilotContext?.initialPrompt) {
       setInput(copilotContext.initialPrompt);
     }
+    return () => {
+      abortRef.current?.abort();
+    };
   }, [copilotContext]);
 
   const openConversation = async (id: string) => {
@@ -233,9 +240,10 @@ export function CopilotWorkspace({ compactDrawer = false, onCloseDrawer }: Copil
           <div className="min-w-0">
             <div className="font-semibold text-[0.95rem] text-ink truncate">SOCMind Copilot</div>
             <div className="text-[0.74rem] text-muted truncate">
-              {status?.provider === "deterministic"
-                ? "Deterministic rules-based mode"
-                : `${status?.provider || "deterministic"} · ${status?.model || ""}`}
+              {status?.provider_label ||
+                (status?.provider === "deterministic"
+                  ? "Rules explanation · No LLM"
+                  : `${status?.provider || "deterministic"} · ${status?.model || ""}`)}
             </div>
           </div>
         </div>
@@ -389,9 +397,10 @@ export function CopilotWorkspace({ compactDrawer = false, onCloseDrawer }: Copil
                     <>
                       <div className="flex items-center justify-between gap-2 text-[0.73rem] text-muted border-b border-border/60 pb-1.5">
                         <span>
-                          {m.provider === "deterministic"
-                            ? "Deterministic analysis"
-                            : `${m.provider} (${m.model_name || ""})`}
+                          {String(m.structured_json?.provider_label || "") ||
+                            (m.provider === "deterministic"
+                              ? "Rules explanation"
+                              : `${m.provider} (${m.model_name || ""})`)}
                           {m.latency_ms !== null ? ` · ${m.latency_ms} ms` : ""}
                         </span>
                         <div className="flex items-center gap-1">

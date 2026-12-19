@@ -207,19 +207,25 @@ def upgrade() -> None:
           filter_json jsonb NOT NULL DEFAULT '{}'::jsonb,
           created_at timestamptz NOT NULL DEFAULT now()
         );
-        DO $$
-        BEGIN
-            IF EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'socmind_app') THEN
-                GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO socmind_app;
-                REVOKE UPDATE, DELETE, TRUNCATE ON TABLE audit_log FROM socmind_app;
-            END IF;
-        END
-        $$;
         """
         for stmt in ddl.split(";"):
             s = stmt.strip()
             if s:
                 bind.execute(text(s))
+        bind.execute(
+            text(
+                """
+                DO $$
+                BEGIN
+                    IF EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'socmind_app') THEN
+                        GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO socmind_app;
+                        REVOKE UPDATE, DELETE, TRUNCATE ON TABLE audit_log FROM socmind_app;
+                    END IF;
+                END
+                $$;
+                """
+            )
+        )
     else:
         Base.metadata.create_all(bind)
 
@@ -227,6 +233,38 @@ def upgrade() -> None:
 def downgrade() -> None:
     bind = op.get_bind()
     if bind.dialect.name == "postgresql":
+        # Note: downgrading discards Phase 3 tables/columns and stream-only (import_id IS NULL) rows.
+        cleanup_stmts = [
+            "DELETE FROM alert_events WHERE import_id IS NULL",
+            "ALTER TABLE alert_events DROP CONSTRAINT IF EXISTS fk_ae_alert_id",
+            "ALTER TABLE alert_events DROP CONSTRAINT IF EXISTS fk_ae_event_id",
+            "ALTER TABLE alert_events ALTER COLUMN import_id SET NOT NULL",
+            "DELETE FROM alerts WHERE import_id IS NULL",
+            "DROP INDEX IF EXISTS uq_alerts_live_group",
+            "ALTER TABLE alerts DROP CONSTRAINT IF EXISTS ck_alerts_origin",
+            "ALTER TABLE alerts DROP CONSTRAINT IF EXISTS ck_alerts_mode",
+            "ALTER TABLE alerts DROP COLUMN IF EXISTS source_id, DROP COLUMN IF EXISTS data_mode, DROP COLUMN IF EXISTS country_code, DROP COLUMN IF EXISTS updated_at",
+            "ALTER TABLE alerts ALTER COLUMN import_id SET NOT NULL",
+            "ALTER TABLE incidents DROP CONSTRAINT IF EXISTS ck_incidents_mode",
+            "ALTER TABLE incidents DROP COLUMN IF EXISTS data_mode",
+            "DELETE FROM events WHERE import_id IS NULL",
+            "DROP INDEX IF EXISTS idx_events_source_ref",
+            "DROP INDEX IF EXISTS idx_events_stream",
+            "ALTER TABLE events DROP CONSTRAINT IF EXISTS ck_events_origin",
+            "ALTER TABLE events DROP CONSTRAINT IF EXISTS ck_events_mode",
+            "ALTER TABLE events DROP CONSTRAINT IF EXISTS ck_events_proc",
+            (
+                "ALTER TABLE events DROP COLUMN IF EXISTS source_id, DROP COLUMN IF EXISTS ingested_at, "
+                "DROP COLUMN IF EXISTS dest_ip, DROP COLUMN IF EXISTS src_port, DROP COLUMN IF EXISTS dst_port, "
+                "DROP COLUMN IF EXISTS protocol, DROP COLUMN IF EXISTS category, DROP COLUMN IF EXISTS action, "
+                "DROP COLUMN IF EXISTS hostname_alias, DROP COLUMN IF EXISTS severity, DROP COLUMN IF EXISTS country_code, "
+                "DROP COLUMN IF EXISTS rule_refs, DROP COLUMN IF EXISTS metadata_json, DROP COLUMN IF EXISTS data_mode, "
+                "DROP COLUMN IF EXISTS processing_status"
+            ),
+            "ALTER TABLE events ALTER COLUMN import_id SET NOT NULL",
+        ]
+        for s in cleanup_stmts:
+            bind.execute(text(s))
         for tbl in [
             "saved_filters", "notification_preferences", "notifications",
             "ai_usage", "copilot_feedback", "copilot_evidence",

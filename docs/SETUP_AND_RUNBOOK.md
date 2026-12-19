@@ -36,8 +36,16 @@ npm run dev
 Open `http://localhost:3000`.
 
 ### Seeded Accounts
-- Analyst: `arun` / `AnalystLab!2026`
-- Administrator: `admin` / `AdminLab!2026`
+- Credentials are never hardcoded in source or production configs. Set `SEED_ADMIN_HANDLE`, `SEED_ADMIN_PASSWORD`, `SEED_ANALYST_HANDLE`, and `SEED_ANALYST_PASSWORD` in `.env` (or environment variables) before running `socmind_service.seed`.
+
+### Preflight & Phase 3.5 Verification Scripts
+```powershell
+# Inspect local runtimes, optional GeoIP .mmdb, Ollama status, and WSL2 Docker
+.\scripts\p35_preflight.ps1
+
+# Run backend pytest, ESLint, TypeScript, Next.js production build (and optional Playwright E2E)
+.\scripts\p35_verify.ps1
+```
 
 ## 3. Running Automated Tests & ML Experiment
 

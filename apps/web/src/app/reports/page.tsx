@@ -4,7 +4,7 @@ import React, { useCallback, useEffect, useState } from "react";
 import { FileDown, FolderOpen, Printer } from "lucide-react";
 import { ApiError, api } from "@/lib/api";
 import type { Alert, Incident, RedactedReport, User } from "@/lib/types";
-import { formatUtcDateTime, titleCase } from "@/lib/utils";
+import { formatUtcDateTime } from "@/lib/utils";
 import { IncidentDrawer } from "@/components/features/incident-drawer";
 import { AlertDrawer } from "@/components/features/alert-drawer";
 import { IncidentStateBadge } from "@/components/ui/badge";

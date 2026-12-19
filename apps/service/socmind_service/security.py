@@ -115,6 +115,19 @@ class SlidingWindowLimiter:
             q.append(now)
             return True
 
+    def retry_after(self, key: str, window_seconds: int = 60) -> int:
+        now = time.monotonic()
+        cutoff = now - window_seconds
+        with self._lock:
+            q = self._hits.get(key)
+            if not q:
+                return 0
+            while q and q[0] <= cutoff:
+                q.popleft()
+            if not q:
+                return 0
+            return max(1, int((q[0] + window_seconds) - now + 0.999))
+
     def reset(self) -> None:
         with self._lock:
             self._hits.clear()
@@ -165,7 +178,9 @@ class AuthContext:
 
 def require_staff(request: Request, db: Session = Depends(get_db)) -> AuthContext:
     cookie_name = get_cookie_name()
-    raw_sid = request.cookies.get(cookie_name) or request.cookies.get("__Host-sid") or request.cookies.get("socmind_sid")
+    raw_sid = request.cookies.get(cookie_name)
+    if not raw_sid and cookie_name in ("__Host-sid", "socmind_sid"):
+        raw_sid = request.cookies.get("__Host-sid") or request.cookies.get("socmind_sid")
     if not raw_sid:
         raise api_error(401, "UNAUTHORIZED", "Authentication required.", request)
 

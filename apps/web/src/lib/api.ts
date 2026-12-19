@@ -1,11 +1,14 @@
 import type {
+  AdminCopilotStatus,
   Alert,
   AlertState,
   ApiErrorPayload,
   AuditEntry,
+  CopilotAskResponse,
   CopilotConversation,
   CopilotEvidenceRef,
   CopilotMessage,
+  CopilotPreviewResponse,
   CopilotStatus,
   DataMode,
   DemoSimulatorStatus,
@@ -34,13 +37,15 @@ export class ApiError extends Error {
   status: number;
   code: string;
   requestId?: string;
+  retryAfterSeconds?: number;
   rows?: Array<{ row?: number; field?: string; message: string }>;
 
-  constructor(status: number, payload: ApiErrorPayload) {
+  constructor(status: number, payload: ApiErrorPayload, retryAfterSeconds?: number) {
     super(payload.message || `Request failed (${status})`);
     this.status = status;
     this.code = payload.code || `HTTP_${status}`;
     this.requestId = payload.request_id;
+    this.retryAfterSeconds = retryAfterSeconds ?? payload.retry_after_seconds;
     this.rows = payload.rows;
   }
 }
@@ -82,11 +87,13 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const data = isJson ? await res.json() : null;
 
   if (!res.ok) {
+    const retryHeader = res.headers.get("retry-after");
+    const parsedRetry = retryHeader && /^\d+$/.test(retryHeader.trim()) ? Number(retryHeader.trim()) : undefined;
     const errPayload: ApiErrorPayload =
       data && typeof data === "object"
         ? data
         : { code: `HTTP_${res.status}`, message: res.statusText || "Unexpected server error" };
-    throw new ApiError(res.status, errPayload);
+    throw new ApiError(res.status, errPayload, parsedRetry);
   }
   return data as T;
 }
@@ -121,8 +128,45 @@ export const api = {
   },
 
   // Health & ML
-  getHealth: () => request<{ status: string; ml: MLStatus }>("/health"),
+  getHealth: () =>
+    request<{
+      status: string;
+      service?: string;
+      api_instance?: string;
+      db_ready?: boolean;
+      ml: MLStatus;
+      geoip?: { available: boolean; database_type: string; build_date_utc?: string | null };
+      copilot?: { ai_enabled: boolean; provider: string; provider_label: string; allow_external_data: boolean };
+    }>("/health"),
   getMlStatus: () => request<MLStatus>("/ml/status"),
+
+  // Phase 3.8 Gemini Copilot (consent preview, ask, admin status)
+  previewCopilot: (
+    body: {
+      alert_id: string;
+      alert_version: number;
+      conversation_id?: string;
+      intent: "explain_alert" | "why_score" | "next_check";
+      language: "en" | "hinglish";
+      level: "beginner" | "analyst";
+    },
+    signal?: AbortSignal
+  ) => request<CopilotPreviewResponse>("/copilot/preview", { method: "POST", body: JSON.stringify(body), signal }),
+  askCopilot: (
+    body: {
+      alert_id: string;
+      alert_version: number;
+      conversation_id?: string;
+      intent: "explain_alert" | "why_score" | "next_check";
+      language: "en" | "hinglish";
+      level: "beginner" | "analyst";
+      mode: "local" | "gemini";
+      preview_token?: string | null;
+      client_request_id: string;
+    },
+    signal?: AbortSignal
+  ) => request<CopilotAskResponse>("/copilot/ask", { method: "POST", body: JSON.stringify(body), signal }),
+  getAdminCopilotStatus: () => request<AdminCopilotStatus>("/admin/copilot/status"),
 
   // Users
   listUsers: (includeInactive = false, limit = 100) =>

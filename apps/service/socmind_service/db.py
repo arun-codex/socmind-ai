@@ -134,11 +134,16 @@ class Base(DeclarativeBase):
 
 
 def build_engine(database_url: str | None = None) -> Engine:
-    url = database_url or get_settings().database_url
+    settings = get_settings()
+    url = database_url or settings.database_url
     connect_args = {}
+    kwargs: dict = {"future": True, "pool_pre_ping": True}
     if url.startswith("sqlite"):
         connect_args = {"check_same_thread": False}
-    engine = create_engine(url, connect_args=connect_args, future=True, pool_pre_ping=True)
+    else:
+        kwargs["pool_size"] = max(1, settings.db_pool_size)
+        kwargs["max_overflow"] = max(0, settings.db_max_overflow)
+    engine = create_engine(url, connect_args=connect_args, **kwargs)
     if url.startswith("sqlite"):
         @event.listens_for(engine, "connect")
         def _set_sqlite_pragma(dbapi_connection, _connection_record):
