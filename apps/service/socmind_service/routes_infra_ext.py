@@ -288,12 +288,102 @@ def ingest_endpoint_events(
         accepted += 1
     asset.last_seen_at = now
     collector.last_heartbeat_at = now
+    db.flush()
+
+    # Phase 4.9 deterministic detection: repeated failed SSH auth (>=5 from same IP in 5 min)
+    cutoff_5m = now - timedelta(minutes=5)
+    touched_ips = {ev.source_ip for ev in body.events if ev.event_type == "ssh_auth_failure" and ev.source_ip}
+    for sip in touched_ips:
+        fail_rows = db.scalars(
+            select(EndpointSecurityEvent).where(
+                EndpointSecurityEvent.asset_id == asset.id,
+                EndpointSecurityEvent.event_type == "ssh_auth_failure",
+                EndpointSecurityEvent.source_ip == sip,
+                EndpointSecurityEvent.recorded_at >= cutoff_5m,
+            )
+        ).all()
+        if len(fail_rows) >= 5:
+            _open_or_keep_incident(
+                db,
+                asset_id=asset.id,
+                incident_type=f"ssh_bruteforce_{sip}",
+                severity="high",
+                title=f"Repeated failed SSH auth from {sip} on {asset.name}",
+                summary=(
+                    f"{len(fail_rows)} failed SSH logins from {sip} in 5 minutes. "
+                    "Remediation: verify source IP, enforce key-only SSH, and review UFW/NSG rules."
+                ),
+                metadata={"source_ip": sip, "failure_count": len(fail_rows), "category": "security"},
+            )
+
     db.commit()
     if accepted:
         sse_broker.publish_infra(
             {"type": "endpoint_events_ingested", "asset_id": str(asset.id), "count": accepted, "at": now.isoformat()}
         )
     return {"accepted": accepted, "duplicates": duplicates}
+
+
+@router_infra_ext.post("/incidents/{incident_id}/resolve", dependencies=[Depends(require_csrf)])
+def resolve_infra_incident(
+    incident_id: uuid.UUID,
+    request: Request,
+    ctx: AuthContext = Depends(require_analyst),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    from socmind_service.models import InfraIncident
+
+    inc = db.get(InfraIncident, incident_id)
+    if inc is None:
+        raise HTTPException(status_code=404, detail={"code": "INCIDENT_NOT_FOUND", "message": "Incident not found."})
+    now = _utcnow()
+    inc.status = "resolved"
+    inc.resolved_at = now
+    record_audit(
+        db,
+        actor_id=ctx.user.id,
+        action="infra.incident_resolved",
+        target_type="infra_incident",
+        target_id=str(inc.id),
+        request_id=get_request_id(request),
+        outcome="ok",
+        change_summary={"incident_type": inc.incident_type},
+    )
+    db.commit()
+    sse_broker.publish_infra({"type": "incident_resolved", "incident_id": str(inc.id), "at": now.isoformat()})
+    return {"id": str(inc.id), "status": inc.status, "resolved_at": now.isoformat()}
+
+
+@router_infra_ext.post("/collectors/check-stale", dependencies=[Depends(require_csrf)])
+def check_stale_collectors(
+    _ctx: AuthContext = Depends(require_analyst),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    now = _utcnow()
+    stale_after = timedelta(minutes=5)
+    opened = 0
+    for c in db.scalars(select(InfraCollector).where(InfraCollector.active.is_(True))).all():
+        if not c.asset_id:
+            continue
+        hb = c.last_heartbeat_at
+        if hb is not None and hb.tzinfo is None:
+            hb = hb.replace(tzinfo=timezone.utc)
+        if hb is not None and (now - hb) > stale_after:
+            _open_or_keep_incident(
+                db,
+                asset_id=c.asset_id,
+                incident_type=f"collector_stale_{c.id}",
+                severity="medium",
+                title=f"Collector disconnected: {c.name}",
+                summary=(
+                    f"No heartbeat since {hb.isoformat()}. "
+                    "Operational issue (not a cyberattack). Check systemd status and network connectivity."
+                ),
+                metadata={"collector_id": str(c.id), "category": "operational"},
+            )
+            opened += 1
+    db.commit()
+    return {"checked_at": now.isoformat(), "stale_flagged": opened}
 
 
 @router_infra_ext.get("/endpoints/events")

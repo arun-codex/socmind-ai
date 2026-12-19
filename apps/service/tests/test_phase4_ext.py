@@ -268,3 +268,50 @@ def test_linux_auth_events_parser():
         assert ev3 and ev3["event_type"] == "sudo_command" and ev3["username"] == "arun"
     finally:
         sys.path.remove(str(collector_dir))
+
+
+def test_ssh_bruteforce_detection_and_incident_resolve(ext_client: TestClient):
+    headers = _admin_headers(ext_client)
+    vm_id = ext_client.post(
+        "/api/v1/infra/assets",
+        headers=headers,
+        json={"name": "ubuntu-vm", "asset_type": "vm", "target": "10.0.0.10"},
+    ).json()["id"]
+    token = ext_client.post(
+        "/api/v1/infra/collectors",
+        headers=headers,
+        json={"name": "ubuntu-col", "collector_type": "vm", "asset_id": vm_id},
+    ).json()["token"]
+
+    now = datetime.now(timezone.utc)
+    events = [
+        {
+            "event_type": "ssh_auth_failure",
+            "severity": "medium",
+            "summary": f"Failed SSH #{i}",
+            "source_ip": "203.0.113.77",
+            "username": "root",
+            "recorded_at": (now - timedelta(seconds=i * 5)).isoformat(),
+            "idempotency_key": f"bf-{i}-{uuid.uuid4().hex}",
+        }
+        for i in range(5)
+    ]
+    r = ext_client.post(
+        "/api/v1/infra/ingest/endpoint-events",
+        headers={"X-Collector-Token": token},
+        json={"asset_id": vm_id, "events": events},
+    )
+    assert r.status_code == 200 and r.json()["accepted"] == 5
+
+    incs = ext_client.get("/api/v1/infra/incidents?status=open").json()["items"]
+    bf = [i for i in incs if i["incident_type"] == "ssh_bruteforce_203.0.113.77"]
+    assert len(bf) == 1 and bf[0]["severity"] == "high"
+
+    # Resolve incident
+    res = ext_client.post(f"/api/v1/infra/incidents/{bf[0]['id']}/resolve", headers=headers)
+    assert res.status_code == 200 and res.json()["status"] == "resolved"
+    assert len(ext_client.get("/api/v1/infra/incidents?status=open").json()["items"]) == 0
+
+    # Check stale collector endpoint works cleanly
+    st = ext_client.post("/api/v1/infra/collectors/check-stale", headers=headers)
+    assert st.status_code == 200 and "stale_flagged" in st.json()

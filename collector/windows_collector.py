@@ -76,6 +76,42 @@ def collect_windows_metrics(asset_id: str, recorded_at: str) -> list[dict[str, A
     return metrics
 
 
+def collect_windows_logon_events(asset_id: str, lookback_minutes: int = 5) -> list[dict[str, Any]]:
+    """Collect ONLY Windows Security Event Log IDs 4624 (logon) and 4625 (failed logon) summaries."""
+    raw = _ps_json(
+        f"$since=(Get-Date).AddMinutes(-{int(lookback_minutes)});"
+        "Get-WinEvent -FilterHashtable @{LogName='Security';Id=@(4624,4625);StartTime=$since} -ErrorAction SilentlyContinue "
+        "| Select-Object -First 50 Id,@{N='Time';E={$_.TimeCreated.ToUniversalTime().ToString('o')}},RecordId "
+        "| ConvertTo-Json -Compress"
+    )
+    if not raw:
+        return []
+    rows = raw if isinstance(raw, list) else [raw]
+    events: list[dict[str, Any]] = []
+    for r in rows:
+        ev_id = int(r.get("Id", 0))
+        rec_id = str(r.get("RecordId", ""))
+        ts = str(r.get("Time") or utcnow_iso())
+        if ev_id == 4625:
+            ev_type, sev, summary = "win_logon_failure", "medium", "Windows failed logon (Event 4625)"
+        elif ev_id == 4624:
+            ev_type, sev, summary = "win_logon_success", "info", "Windows logon (Event 4624)"
+        else:
+            continue
+        events.append(
+            {
+                "event_type": ev_type,
+                "severity": sev,
+                "summary": summary,
+                "source_ip": None,
+                "username": None,
+                "recorded_at": ts,
+                "idempotency_key": make_idempotency_key(asset_id, ev_id, rec_id),
+            }
+        )
+    return events
+
+
 def main() -> int:
     api_url = os.environ.get("SOCMIND_API_URL", "").strip()
     token = os.environ.get("SOCMIND_COLLECTOR_TOKEN", "").strip()

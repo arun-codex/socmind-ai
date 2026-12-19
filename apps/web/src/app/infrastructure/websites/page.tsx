@@ -6,6 +6,8 @@ import { api } from "@/lib/api";
 import type { WebsiteItem } from "@/lib/types";
 import { useAuth } from "@/components/auth-provider";
 import { useSocStore } from "@/store/use-soc-store";
+import { useInfraStream } from "@/components/infra/use-infra-stream";
+import { MetricSeriesChart, type SeriesPoint } from "@/components/infra/metric-series-chart";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { EmptyState } from "@/components/ui/empty-state";
@@ -24,6 +26,7 @@ export default function WebsitesPage() {
   const canProbe = isAdmin || session?.user.role === "analyst";
 
   const [items, setItems] = useState<WebsiteItem[]>([]);
+  const [latencyBySite, setLatencyBySite] = useState<Record<string, SeriesPoint[]>>({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [probingId, setProbingId] = useState<string | null>(null);
@@ -37,6 +40,16 @@ export default function WebsitesPage() {
     try {
       const res = await api.listInfraWebsites(dataMode);
       setItems(res.items);
+      const hist = await Promise.all(
+        res.items.map(async (site) => {
+          const chks = await api.listWebsiteChecks(site.id, 24);
+          const pts: SeriesPoint[] = chks.items
+            .filter((c) => c.response_time_ms !== null)
+            .map((c) => ({ timestamp: c.checked_at, avg: c.response_time_ms ?? 0 }));
+          return [site.id, pts] as const;
+        })
+      );
+      setLatencyBySite(Object.fromEntries(hist));
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load websites.");
     } finally {
@@ -47,6 +60,10 @@ export default function WebsitesPage() {
   useEffect(() => {
     void load();
   }, [load]);
+
+  const stream = useInfraStream(() => {
+    void load();
+  });
 
   const handleAdd = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -201,8 +218,19 @@ export default function WebsitesPage() {
                 )}
               </div>
               <div className="text-[11px] text-muted border-t border-border/60 pt-2">
-                {site.analytics_note}
+                {site.analytics_note} · SSE:{" "}
+                <strong className={stream.status === "connected" ? "text-emerald-500" : "text-amber-500"}>
+                  {stream.status}
+                </strong>
               </div>
+
+              <MetricSeriesChart
+                title="Response Time (24h)"
+                unit=" ms"
+                points={latencyBySite[site.id] || []}
+                color="#6366f1"
+                height={120}
+              />
 
               <div className="flex items-center gap-2 pt-1">
                 {canProbe && (

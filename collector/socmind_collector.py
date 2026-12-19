@@ -336,6 +336,8 @@ def main() -> int:
     asset_id = os.environ.get("SOCMIND_ASSET_ID", "").strip()
     docker_sock = os.environ.get("SOCMIND_DOCKER_SOCKET", "/var/run/docker.sock").strip()
     enable_docker = os.environ.get("SOCMIND_ENABLE_DOCKER", "false").lower() == "true"
+    auth_log_path = os.environ.get("SOCMIND_AUTH_LOG_PATH", "").strip()
+    auth_ckpt_path = Path(os.environ.get("SOCMIND_AUTH_CHECKPOINT_PATH", "/var/lib/socmind-collector/auth_offset.json"))
     interval = max(15, int(os.environ.get("SOCMIND_INTERVAL_SECONDS", "60")))
     buffer_path = Path(os.environ.get("SOCMIND_BUFFER_PATH", "/var/lib/socmind-collector/buffer.jsonl"))
     once = "--once" in sys.argv
@@ -370,6 +372,32 @@ def main() -> int:
                     )
             except Exception as exc:
                 print(f"WARN: docker collection failed: {exc}", file=sys.stderr)
+        if auth_log_path and Path(auth_log_path).is_file():
+            try:
+                import linux_auth_events as lae
+
+                offset = lae.load_checkpoint(auth_ckpt_path)
+                p = Path(auth_log_path)
+                size = p.stat().st_size
+                if size < offset:
+                    offset = 0  # log rotated
+                events: list[dict[str, Any]] = []
+                with p.open("r", encoding="utf-8", errors="ignore") as fh:
+                    fh.seek(offset)
+                    for line in fh:
+                        ev = lae.parse_auth_line(asset_id, line, recorded_at)
+                        if ev:
+                            events.append(ev)
+                    new_offset = fh.tell()
+                if events:
+                    for i in range(0, len(events), 100):
+                        send_or_buffer(
+                            "/api/v1/infra/ingest/endpoint-events",
+                            {"asset_id": asset_id, "events": events[i : i + 100]},
+                        )
+                lae.save_checkpoint(auth_ckpt_path, new_offset)
+            except Exception as exc:
+                print(f"WARN: auth log collection failed: {exc}", file=sys.stderr)
         if once:
             break
         time.sleep(interval)
