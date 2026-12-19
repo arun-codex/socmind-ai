@@ -117,6 +117,11 @@ class Settings(BaseSettings):
     seed_analyst_handle: str = "arun"
     seed_analyst_password: str = ""
 
+    # Phase 4.7 optional read-only GitHub integration (credentials stay server-side only)
+    github_token: str = ""
+    github_webhook_secret: str = ""
+    github_api_base: str = "https://api.github.com"
+
     @model_validator(mode="after")
     def _enforce_production_security(self) -> "Settings":
         if self.environment == "production":

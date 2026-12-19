@@ -798,3 +798,86 @@ class InfraIncident(Base):
         CheckConstraint("severity IN ('low','medium','high','critical')", name="ck_infra_incidents_severity"),
         Index("idx_infra_incidents_asset_status", "asset_id", "status"),
     )
+
+
+class NetworkDevice(Base):
+    __tablename__ = "network_devices"
+
+    id: Mapped[uuid.UUID] = mapped_column(GUID(), primary_key=True, default=uuid.uuid4)
+    asset_id: Mapped[uuid.UUID] = mapped_column(
+        GUID(), ForeignKey("infra_assets.id", ondelete="CASCADE"), nullable=False
+    )
+    mac_address: Mapped[str] = mapped_column(String(32), nullable=False)
+    ip_address: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    hostname: Mapped[str | None] = mapped_column(String(160), nullable=True)
+    vendor: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="online")
+    is_known: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    first_seen_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+    last_seen_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+    metadata_json: Mapped[dict] = mapped_column(JSONBType(), nullable=False, default=dict)
+
+    __table_args__ = (
+        UniqueConstraint("asset_id", "mac_address", name="uq_network_devices_asset_mac"),
+        CheckConstraint("status IN ('online','offline','unknown')", name="ck_network_devices_status"),
+        Index("idx_network_devices_asset_seen", "asset_id", "last_seen_at"),
+    )
+
+
+class EndpointSecurityEvent(Base):
+    __tablename__ = "endpoint_security_events"
+
+    id: Mapped[uuid.UUID] = mapped_column(GUID(), primary_key=True, default=uuid.uuid4)
+    asset_id: Mapped[uuid.UUID] = mapped_column(
+        GUID(), ForeignKey("infra_assets.id", ondelete="CASCADE"), nullable=False
+    )
+    collector_id: Mapped[uuid.UUID | None] = mapped_column(
+        GUID(), ForeignKey("infra_collectors.id", ondelete="SET NULL"), nullable=True
+    )
+    event_type: Mapped[str] = mapped_column(String(48), nullable=False)
+    severity: Mapped[str] = mapped_column(String(24), nullable=False, default="low")
+    summary: Mapped[str] = mapped_column(String(400), nullable=False)
+    source_ip: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    username: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    recorded_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
+    ingested_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+    idempotency_key: Mapped[str] = mapped_column(String(128), unique=True, nullable=False)
+
+    __table_args__ = (
+        CheckConstraint("severity IN ('info','low','medium','high','critical')", name="ck_endpoint_sec_sev"),
+        Index("idx_endpoint_sec_asset_time", "asset_id", "recorded_at"),
+    )
+
+
+class GitHubRepositoryState(Base):
+    __tablename__ = "github_repositories"
+
+    id: Mapped[uuid.UUID] = mapped_column(GUID(), primary_key=True, default=uuid.uuid4)
+    asset_id: Mapped[uuid.UUID] = mapped_column(
+        GUID(), ForeignKey("infra_assets.id", ondelete="CASCADE"), nullable=False, unique=True
+    )
+    repo_full_name: Mapped[str] = mapped_column(String(180), nullable=False, unique=True)
+    default_branch: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    last_commit_sha: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    last_commit_msg: Mapped[str | None] = mapped_column(String(240), nullable=True)
+    last_commit_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    open_prs_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    last_workflow_name: Mapped[str | None] = mapped_column(String(160), nullable=True)
+    last_workflow_status: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    last_workflow_conclusion: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    last_workflow_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    last_deployment_env: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    last_deployment_state: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    security_alerts_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    security_alerts_available: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    last_synced_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    metadata_json: Mapped[dict] = mapped_column(JSONBType(), nullable=False, default=dict)
+
+
+class GitHubWebhookDelivery(Base):
+    __tablename__ = "github_webhook_deliveries"
+
+    delivery_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    event_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    repo_full_name: Mapped[str | None] = mapped_column(String(180), nullable=True)
+    received_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)

@@ -645,4 +645,76 @@ export const api = {
     const qs = status ? `?status=${status}` : "";
     return request<{ items: import("./types").InfraIncident[]; total: number }>(`/infra/incidents${qs}`);
   },
+  listNetworkDevices: (asset_id?: string) => {
+    const qs = asset_id ? `?asset_id=${encodeURIComponent(asset_id)}` : "";
+    return request<{
+      items: Array<{
+        id: string;
+        asset_id: string;
+        mac_address: string;
+        ip_address: string | null;
+        hostname: string | null;
+        vendor: string | null;
+        status: string;
+        is_known: boolean;
+        first_seen_at: string;
+        last_seen_at: string;
+      }>;
+      total: number;
+    }>(`/infra/networks/devices${qs}`);
+  },
+  acknowledgeNetworkDevice: (deviceId: string) =>
+    request<{ id: string; is_known: boolean }>(`/infra/networks/devices/${deviceId}/ack`, { method: "POST" }),
+  listEndpointEvents: (asset_id?: string) => {
+    const qs = asset_id ? `?asset_id=${encodeURIComponent(asset_id)}` : "";
+    return request<{
+      items: Array<{
+        id: string;
+        asset_id: string;
+        event_type: string;
+        severity: string;
+        summary: string;
+        source_ip: string | null;
+        username: string | null;
+        recorded_at: string;
+      }>;
+      total: number;
+    }>(`/infra/endpoints/events${qs}`);
+  },
+  getGitHubStatus: () =>
+    request<{
+      token_configured: boolean;
+      webhook_secret_configured: boolean;
+      api_base: string;
+      read_only: boolean;
+    }>("/infra/github/status"),
+  listGitHubRepos: (data_mode: DataMode = "live") =>
+    request<{
+      items: Array<{
+        asset_id: string;
+        name: string;
+        repo_full_name: string;
+        status: string;
+        last_seen_at: string | null;
+        state: {
+          default_branch: string | null;
+          last_commit_sha: string | null;
+          last_commit_msg: string | null;
+          last_commit_at: string | null;
+          open_prs_count: number | null;
+          last_workflow_name: string | null;
+          last_workflow_status: string | null;
+          last_workflow_conclusion: string | null;
+          security_alerts_count: number | null;
+          security_alerts_available: boolean;
+          last_synced_at: string | null;
+        } | null;
+      }>;
+      total: number;
+    }>(`/infra/github/repos?data_mode=${data_mode}`),
+  syncGitHubRepo: (assetId: string) =>
+    request<{ synced: boolean; repo: string; security_alerts_available: boolean; last_synced_at: string }>(
+      `/infra/github/repos/${assetId}/sync`,
+      { method: "POST" }
+    ),
 };
