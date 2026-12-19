@@ -253,6 +253,7 @@ def config_fingerprint(settings: Settings | None = None) -> str:
             s.ai_provider,
             str(s.ai_allow_external_data),
             str(s.gemini_enabled),
+            str(s.gemini_allow_verified_demo),
             s.gemini_data_scope,
             s.gemini_model,
             s.gemini_api_revision,
@@ -271,8 +272,8 @@ def gemini_config_status(settings: Settings | None = None) -> tuple[bool, str | 
         return False, "deterministic_selected"
     if not s.gemini_enabled:
         return False, "gemini_disabled"
-    if not s.ai_allow_external_data:
-        return False, "external_data_disabled"
+    if not s.gemini_allow_verified_demo and not s.ai_allow_external_data:
+        return False, "verified_demo_permission_disabled"
     if s.gemini_data_scope != "verified_demo_only":
         return False, "invalid_scope"
     if not s.gemini_model or not re.match(r"^[a-z0-9][a-z0-9._-]{2,63}$", s.gemini_model):

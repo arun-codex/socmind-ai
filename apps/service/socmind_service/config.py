@@ -89,8 +89,9 @@ class Settings(BaseSettings):
     ai_allowed_hosts: str = "127.0.0.1,localhost,host.docker.internal"
     ai_allow_external_data: bool = False
 
-    # Optional Google Gemini API configuration (Phase 3.8 — strictly verified_demo_only, zero calls by default)
+    # Optional Google Gemini API configuration (Phase 3.8 — strictly verified_demo_only)
     gemini_enabled: bool = False
+    gemini_allow_verified_demo: bool = False
     gemini_data_scope: Literal["verified_demo_only"] = "verified_demo_only"
     gemini_model: str = "gemini-3.1-flash-lite"
     gemini_api_key: str = ""
@@ -102,8 +103,8 @@ class Settings(BaseSettings):
     gemini_max_request_bytes: int = 8192
     gemini_max_response_bytes: int = 131072
     gemini_max_concurrent: int = 1
-    gemini_max_calls_per_run: int = 0
-    gemini_max_calls_per_day: int = 0
+    gemini_max_calls_per_run: int = 3
+    gemini_max_calls_per_day: int = 20
     # Server-owned SHA-256 digests of built-in immutable demo.csv and demo.json fixtures
     gemini_trusted_fixture_digests: str = (
         "51ea5b322eb33d4a6665f209db788fb099f095fcf52586e6cbb2b4de0ccecab0,"
