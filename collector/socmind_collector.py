@@ -376,26 +376,37 @@ def main() -> int:
             try:
                 import linux_auth_events as lae
 
-                offset = lae.load_checkpoint(auth_ckpt_path)
                 p = Path(auth_log_path)
-                size = p.stat().st_size
-                if size < offset:
-                    offset = 0  # log rotated
+                st = p.stat()
+                state = lae.load_checkpoint_state(auth_ckpt_path)
+                offset = int(state["offset"] or 0)
+                same_file = (
+                    state["inode"] == st.st_ino
+                    and state["dev"] == st.st_dev
+                )
+                if not same_file or st.st_size < offset:
+                    offset = 0  # rotated, replaced (even if larger), or truncated
+
                 events: list[dict[str, Any]] = []
-                with p.open("r", encoding="utf-8", errors="ignore") as fh:
+                new_offset = offset
+                with p.open("rb") as fh:
                     fh.seek(offset)
-                    for line in fh:
-                        ev = lae.parse_auth_line(asset_id, line, recorded_at)
+                    for raw_line in fh:
+                        if not raw_line.endswith(b"\n"):
+                            break  # leave partial trailing line for next iteration
+                        new_offset += len(raw_line)
+                        line = raw_line.decode("utf-8", errors="ignore")
+                        ev = lae.parse_auth_line(asset_id, line, recorded_at=None)
                         if ev:
                             events.append(ev)
-                    new_offset = fh.tell()
+
                 if events:
                     for i in range(0, len(events), 100):
                         send_or_buffer(
                             "/api/v1/infra/ingest/endpoint-events",
                             {"asset_id": asset_id, "events": events[i : i + 100]},
                         )
-                lae.save_checkpoint(auth_ckpt_path, new_offset)
+                lae.save_checkpoint_state(auth_ckpt_path, new_offset, st.st_ino, st.st_dev)
             except Exception as exc:
                 print(f"WARN: auth log collection failed: {exc}", file=sys.stderr)
         if once:

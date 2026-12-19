@@ -17,10 +17,10 @@ test("Authentication, CSRF, session logout, and Admin vs Analyst RBAC", async ({
 
   // 1. Login validation state & screenshot
   await page.goto("/");
-  await expect(page.getByPlaceholder("Enter your staff handle")).toBeVisible();
+  await expect(page.getByRole("textbox", { name: /Email or username/i })).toBeVisible();
   await page.screenshot({ path: path.join(SCREENSHOT_DIR, "01_login.png"), fullPage: true });
 
-  await page.getByPlaceholder("Enter your staff handle").fill(ADMIN_HANDLE);
+  await page.getByRole("textbox", { name: /Email or username/i }).fill(ADMIN_HANDLE);
   await page.getByPlaceholder("Enter your password").fill("WrongPassword!123");
   tracker.setAllowIntentionalHttp(true);
   await page.getByRole("button", { name: /sign in/i }).click();
@@ -54,7 +54,7 @@ test("Authentication, CSRF, session logout, and Admin vs Analyst RBAC", async ({
   // 3. Sign out -> unauthenticated API denied (401)
   await page.goto("/profile");
   await page.getByRole("button", { name: /sign out/i }).click();
-  await expect(page.getByPlaceholder("Enter your staff handle")).toBeVisible();
+  await expect(page.getByRole("textbox", { name: /Email or username/i })).toBeVisible();
 
   tracker.setAllowIntentionalHttp(true);
   const unauthStatus = await page.evaluate(async () => (await fetch("/api/v1/alerts?data_mode=demo")).status);

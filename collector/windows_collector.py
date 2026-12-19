@@ -118,6 +118,7 @@ def main() -> int:
     asset_id = os.environ.get("SOCMIND_ASSET_ID", "").strip()
     interval = max(30, int(os.environ.get("SOCMIND_INTERVAL_SECONDS", "60")))
     buffer_path = Path(os.environ.get("SOCMIND_BUFFER_PATH", str(Path.home() / ".socmind-collector" / "win_buffer.jsonl")))
+    enable_sec_events = os.environ.get("SOCMIND_WINDOWS_SECURITY_EVENTS", "false").lower() == "true"
     once = "--once" in sys.argv
 
     if not api_url or not token or not asset_id:
@@ -125,23 +126,31 @@ def main() -> int:
         return 2
 
     buf = OfflineBuffer(buffer_path, max_items=500)
+
+    def send_or_buffer(endpoint: str, payload: dict[str, Any]) -> None:
+        if not _post_with_retry(api_url, token, endpoint, payload):
+            buf.append(endpoint, payload)
+
     while True:
         buf.flush(lambda ep, pl: _post_with_retry(api_url, token, ep, pl, retries=1))
         recorded_at = utcnow_iso()
-        if not _post_with_retry(
-            api_url,
-            token,
+        send_or_buffer(
             "/api/v1/infra/collectors/heartbeat",
-            {"version": COLLECTOR_VERSION, "capabilities": {"platform": "windows"}},
-        ):
-            buf.append(
-                "/api/v1/infra/collectors/heartbeat",
-                {"version": COLLECTOR_VERSION, "capabilities": {"platform": "windows"}},
-            )
+            {"version": COLLECTOR_VERSION, "capabilities": {"platform": "windows", "security_events": enable_sec_events}},
+        )
         metrics = collect_windows_metrics(asset_id, recorded_at)
         if metrics:
-            if not _post_with_retry(api_url, token, "/api/v1/infra/ingest/metrics", {"metrics": metrics}):
-                buf.append("/api/v1/infra/ingest/metrics", {"metrics": metrics})
+            send_or_buffer("/api/v1/infra/ingest/metrics", {"metrics": metrics})
+        if enable_sec_events:
+            try:
+                sec_events = collect_windows_logon_events(asset_id)
+                if sec_events:
+                    send_or_buffer(
+                        "/api/v1/infra/ingest/endpoint-events",
+                        {"asset_id": asset_id, "events": sec_events},
+                    )
+            except Exception as exc:
+                print(f"WARN: windows security event collection failed: {exc}", file=sys.stderr)
         if once:
             break
         time.sleep(interval)

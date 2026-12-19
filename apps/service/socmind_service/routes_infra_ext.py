@@ -176,10 +176,19 @@ def ingest_network(
 @router_infra_ext.get("/networks/devices")
 def list_network_devices(
     asset_id: uuid.UUID | None = Query(default=None),
-    _ctx: AuthContext = Depends(require_staff),
+    data_mode: DataMode = Query(default="live"),
+    ctx: AuthContext = Depends(require_staff),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    stmt = select(NetworkDevice).order_by(desc(NetworkDevice.last_seen_at)).limit(500)
+    if ctx.user.role == "viewer" and data_mode == "live":
+        raise HTTPException(status_code=403, detail={"code": "FORBIDDEN", "message": "Viewers cannot access live network data."})
+    stmt = (
+        select(NetworkDevice)
+        .join(InfraAsset, InfraAsset.id == NetworkDevice.asset_id)
+        .where(InfraAsset.data_mode == data_mode)
+        .order_by(desc(NetworkDevice.last_seen_at))
+        .limit(500)
+    )
     if asset_id:
         stmt = stmt.where(NetworkDevice.asset_id == asset_id)
     rows = db.scalars(stmt).all()
@@ -389,11 +398,20 @@ def check_stale_collectors(
 @router_infra_ext.get("/endpoints/events")
 def list_endpoint_events(
     asset_id: uuid.UUID | None = Query(default=None),
+    data_mode: DataMode = Query(default="live"),
     limit: int = Query(default=100, ge=1, le=500),
-    _ctx: AuthContext = Depends(require_staff),
+    ctx: AuthContext = Depends(require_staff),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    stmt = select(EndpointSecurityEvent).order_by(desc(EndpointSecurityEvent.recorded_at)).limit(limit)
+    if ctx.user.role == "viewer" and data_mode == "live":
+        raise HTTPException(status_code=403, detail={"code": "FORBIDDEN", "message": "Viewers cannot access live endpoint events."})
+    stmt = (
+        select(EndpointSecurityEvent)
+        .join(InfraAsset, InfraAsset.id == EndpointSecurityEvent.asset_id)
+        .where(InfraAsset.data_mode == data_mode)
+        .order_by(desc(EndpointSecurityEvent.recorded_at))
+        .limit(limit)
+    )
     if asset_id:
         stmt = stmt.where(EndpointSecurityEvent.asset_id == asset_id)
     rows = db.scalars(stmt).all()
@@ -621,9 +639,10 @@ def metrics_series(
             InfraMetric.data_mode == data_mode,
             InfraMetric.recorded_at >= since,
         )
-        .order_by(InfraMetric.recorded_at.asc())
-        .limit(5000)
+        .order_by(desc(InfraMetric.recorded_at))
+        .limit(20000)
     ).all()
+    rows = list(reversed(rows))
     bucket_sec = bucket_minutes * 60
     buckets: dict[int, list[float]] = defaultdict(list)
     unit = rows[0].unit if rows else ""
@@ -658,9 +677,10 @@ def list_website_checks(
     rows = db.scalars(
         select(WebsiteCheck)
         .where(WebsiteCheck.asset_id == asset_id, WebsiteCheck.checked_at >= since)
-        .order_by(WebsiteCheck.checked_at.asc())
+        .order_by(desc(WebsiteCheck.checked_at))
         .limit(limit)
     ).all()
+    rows = list(reversed(rows))
     return {
         "asset_id": str(asset_id),
         "items": [

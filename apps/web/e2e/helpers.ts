@@ -21,7 +21,7 @@ export function assertCreds() {
 
 export async function loginUi(page: Page, handle: string, password: string) {
   await page.goto("/");
-  await page.getByPlaceholder("Enter your staff handle").fill(handle);
+  await page.getByRole("textbox", { name: /Email or username/i }).fill(handle);
   await page.getByPlaceholder("Enter your password").fill(password);
   await page.getByRole("button", { name: /sign in/i }).click();
   await expect(page.getByText("Alerts overview").or(page.getByText("Total alerts")).first()).toBeVisible();

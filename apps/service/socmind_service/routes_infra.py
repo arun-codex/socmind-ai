@@ -478,6 +478,14 @@ def delete_asset(
     asset = db.get(InfraAsset, asset_id)
     if asset is None:
         raise HTTPException(status_code=404, detail={"code": "ASSET_NOT_FOUND", "message": "Asset not found."})
+    # Revoke any collectors scoped to this asset so deletion never broadens permissions to unscoped
+    scoped_cols = db.scalars(
+        select(InfraCollector).where(InfraCollector.asset_id == asset_id, InfraCollector.active.is_(True))
+    ).all()
+    revoked_now = _utcnow()
+    for c in scoped_cols:
+        c.active = False
+        c.revoked_at = revoked_now
     db.delete(asset)
     record_audit(
         db,
@@ -749,6 +757,11 @@ def ingest_website_check(
     asset = db.get(InfraAsset, body.asset_id)
     if asset is None:
         raise HTTPException(status_code=404, detail={"code": "ASSET_NOT_FOUND", "message": "Asset not found."})
+    if collector.asset_id and collector.asset_id != asset.id:
+        raise HTTPException(
+            status_code=403,
+            detail={"code": "COLLECTOR_SCOPE_MISMATCH", "message": "Collector cannot write to another asset."},
+        )
     if db.scalar(select(WebsiteCheck.id).where(WebsiteCheck.idempotency_key == body.idempotency_key)) is not None:
         return {"accepted": 0, "duplicates": 1}
 
