@@ -69,6 +69,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const [importOpen, setImportOpen] = useState(false);
 
   const [openAlerts, setOpenAlerts] = useState<Alert[]>([]);
+  const [openAlertsTotal, setOpenAlertsTotal] = useState<number>(0);
   const [unreadNotifs, setUnreadNotifs] = useState(0);
   const [recentNotifs, setRecentNotifs] = useState<NotificationItem[]>([]);
   const [healthData, setHealthData] = useState<{
@@ -105,19 +106,24 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     let cancelled = false;
     const loadShellData = async () => {
       try {
-        const [alertsRes, notifRes, hlRes] = await Promise.all([
+        const scopeImport = dataMode === "demo" ? selectedImportId || undefined : undefined;
+        const [alertsRes, ovRes, notifRes, hlRes] = await Promise.all([
           api.listAlerts({
-            import_id: selectedImportId || undefined,
+            import_id: scopeImport,
             data_mode: dataMode,
             limit: 100,
+          }),
+          api.getOverview({
+            import_id: scopeImport,
+            data_mode: dataMode,
           }),
           api.listNotifications({ data_mode: dataMode }),
           api.getHealth(),
         ]);
         if (!cancelled) {
-          setOpenAlerts(
-            alertsRes.items.filter((a) => ["new", "investigating", "escalated"].includes(a.state))
-          );
+          const openList = alertsRes.items.filter((a) => ["new", "investigating", "escalated"].includes(a.state));
+          setOpenAlerts(openList);
+          setOpenAlertsTotal(ovRes.open_alerts ?? openList.length);
           setUnreadNotifs(notifRes.unread_count);
           setRecentNotifs(notifRes.items.slice(0, 12));
           setHealthData(hlRes);
@@ -222,7 +228,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       title: "Security Operations",
       items: [
         { href: "/investigation", label: "Investigation", icon: Activity },
-        { href: "/alerts", label: "Alerts", icon: ShieldAlert, count: openAlerts.length },
+        { href: "/alerts", label: "Alerts", icon: ShieldAlert, count: openAlertsTotal },
         { href: "/incidents", label: "Incidents", icon: FolderKanban },
         { href: "/events", label: "Event Explorer", icon: Logs },
         { href: "/sources", label: "Log Sources", icon: Server },

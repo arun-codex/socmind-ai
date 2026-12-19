@@ -176,10 +176,14 @@ export interface TimelineBucket {
 
 export interface OverviewMetrics {
   total_alerts: number;
+  open_alerts?: number;
   open_high_critical: number;
+  open_critical?: number;
   open_incidents: number;
+  closed_incidents?: number;
   by_severity: Record<SeverityLevel, number>;
   timeline: TimelineBucket[];
+  top_open_alert?: Alert | null;
 }
 
 export interface RedactedReport {

@@ -158,10 +158,14 @@ class AuditOut(StrictModel):
 
 class MetricsOut(StrictModel):
     total_alerts: int
+    open_alerts: int = 0
     open_high_critical: int
+    open_critical: int = 0
     open_incidents: int
+    closed_incidents: int = 0
     by_severity: dict[str, int]
     timeline: list[dict[str, Any]]
+    top_open_alert: AlertOut | None = None
 
 
 class ReportAlertOut(StrictModel):

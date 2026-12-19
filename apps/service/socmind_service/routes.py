@@ -544,6 +544,8 @@ def get_overview(
     _ctx: AuthContext = Depends(require_staff),
     db: Session = Depends(get_db),
 ) -> MetricsOut:
+    if _ctx.user.role == "viewer" and data_mode == "live":
+        raise api_error(403, "FORBIDDEN", "Viewers cannot access live security overview metrics.")
     alert_filters = []
     event_filters = []
     if import_id is not None:
@@ -571,15 +573,21 @@ def get_overview(
         .group_by(Alert.severity, Alert.state)
     ).all()
     total_alerts = 0
+    open_alerts = 0
     open_high_critical = 0
+    open_critical = 0
     open_states = {"new", "investigating", "escalated"}
     by_severity = {"critical": 0, "high": 0, "medium": 0, "low": 0, "informational": 0}
     for sev, st, cnt in alert_agg_rows:
         c = int(cnt or 0)
         total_alerts += c
         by_severity[sev] = by_severity.get(sev, 0) + c
-        if st in open_states and sev in ("high", "critical"):
-            open_high_critical += c
+        if st in open_states:
+            open_alerts += c
+            if sev in ("high", "critical"):
+                open_high_critical += c
+            if sev == "critical":
+                open_critical += c
 
     open_incidents = db.scalar(
         select(func.count(func.distinct(Incident.id)))
@@ -587,6 +595,21 @@ def get_overview(
         .join(Alert, Alert.incident_id == Incident.id)
         .where(*alert_filters, Incident.state.in_(["open", "investigating"]))
     ) or 0
+
+    closed_incidents = db.scalar(
+        select(func.count(func.distinct(Incident.id)))
+        .select_from(Incident)
+        .join(Alert, Alert.incident_id == Incident.id)
+        .where(*alert_filters, Incident.state == "closed")
+    ) or 0
+
+    top_open_row = db.scalar(
+        select(Alert)
+        .where(*alert_filters, Alert.state.in_(list(open_states)))
+        .order_by(Alert.risk.desc(), Alert.window_start.desc(), Alert.id.asc())
+        .limit(1)
+    )
+    top_open_alert = _to_alert_out(top_open_row) if top_open_row is not None else None
 
     dialect_name = db.bind.dialect.name if db.bind is not None else "postgresql"
     if dialect_name == "sqlite":
@@ -623,10 +646,14 @@ def get_overview(
 
     return MetricsOut(
         total_alerts=total_alerts,
+        open_alerts=open_alerts,
         open_high_critical=open_high_critical,
+        open_critical=open_critical,
         open_incidents=open_incidents,
+        closed_incidents=closed_incidents,
         by_severity=by_severity,
         timeline=timeline,
+        top_open_alert=top_open_alert,
     )
 
 
@@ -642,8 +669,14 @@ def list_alerts(
     data_mode: str | None = Query(default=None, pattern="^(demo|live)$"),
     from_ts: datetime | None = Query(default=None, alias="from"),
     to_ts: datetime | None = Query(default=None, alias="to"),
-    state: str | None = Query(default=None, pattern="^(new|investigating|escalated|resolved|false_positive)$"),
-    severity: str | None = Query(default=None, pattern="^(informational|low|medium|high|critical)$"),
+    state: str | None = Query(
+        default=None,
+        pattern="^(new|investigating|escalated|resolved|false_positive)(,(new|investigating|escalated|resolved|false_positive))*$",
+    ),
+    severity: str | None = Query(
+        default=None,
+        pattern="^(informational|low|medium|high|critical)(,(informational|low|medium|high|critical))*$",
+    ),
     owner_id: uuid.UUID | None = None,
     rule_id: str | None = None,
     cursor: str | None = None,
@@ -651,6 +684,8 @@ def list_alerts(
     _ctx: AuthContext = Depends(require_staff),
     db: Session = Depends(get_db),
 ) -> PaginatedAlerts:
+    if _ctx.user.role == "viewer" and data_mode == "live":
+        raise api_error(403, "FORBIDDEN", "Viewers cannot access live alerts.")
     offset = _decode_cursor(cursor, request)
     filters = []
     if import_id is not None:
@@ -662,9 +697,11 @@ def list_alerts(
     if to_ts is not None:
         filters.append(Alert.window_start < to_ts.astimezone(timezone.utc))
     if state is not None:
-        filters.append(Alert.state == state)
+        states = [s for s in state.split(",") if s]
+        filters.append(Alert.state == states[0] if len(states) == 1 else Alert.state.in_(states))
     if severity is not None:
-        filters.append(Alert.severity == severity)
+        severities = [s for s in severity.split(",") if s]
+        filters.append(Alert.severity == severities[0] if len(severities) == 1 else Alert.severity.in_(severities))
     if owner_id is not None:
         filters.append(Alert.owner_id == owner_id)
     if rule_id is not None:

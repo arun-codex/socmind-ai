@@ -49,18 +49,29 @@ export default function OverviewPage() {
   const [focusedAlert, setFocusedAlert] = useState<Alert | null>(null);
   const [importModalOpen, setImportModalOpen] = useState(false);
   const [lastRefreshedAt, setLastRefreshedAt] = useState<Date | null>(null);
+  const reqIdRef = React.useRef(0);
+
+  useEffect(() => {
+    setFocusedAlert(null);
+    if (dataMode === "live" && selectedImportId) {
+      setSelectedImportId("");
+    }
+  }, [dataMode, selectedImportId, setSelectedImportId]);
 
   const loadDashboard = useCallback(async () => {
+    const reqId = ++reqIdRef.current;
     setLoading(true);
     setError(null);
     try {
+      const scopeImport = dataMode === "demo" ? selectedImportId || undefined : undefined;
       const [impRes, ovRes, alRes, incRes, usrRes] = await Promise.all([
         api.listImports(50),
-        api.getOverview({ import_id: selectedImportId || undefined, data_mode: dataMode }),
-        api.listAlerts({ import_id: selectedImportId || undefined, data_mode: dataMode, limit: 25 }),
+        api.getOverview({ import_id: scopeImport, data_mode: dataMode }),
+        api.listAlerts({ import_id: scopeImport, data_mode: dataMode, limit: 25 }),
         api.listIncidents({ data_mode: dataMode, limit: 50 }),
         api.listUsers(false, 100),
       ]);
+      if (reqId !== reqIdRef.current) return; // ignore stale response from prior mode/filter
       setImports(impRes.items);
       setMetrics(ovRes);
       setAlerts(alRes.items);
@@ -68,9 +79,10 @@ export default function OverviewPage() {
       setUsers(usrRes.items);
       setLastRefreshedAt(new Date());
     } catch (err) {
+      if (reqId !== reqIdRef.current) return;
       setError(err instanceof ApiError ? err.message : "Failed to load security overview.");
     } finally {
-      setLoading(false);
+      if (reqId === reqIdRef.current) setLoading(false);
     }
   }, [selectedImportId, dataMode]);
 
@@ -80,8 +92,10 @@ export default function OverviewPage() {
 
   const totalEvents = metrics ? metrics.timeline.reduce((sum, b) => sum + b.total, 0) : 0;
   const openAlerts = alerts.filter((a) => ["new", "investigating", "escalated"].includes(a.state));
-  const criticalOpen = openAlerts.filter((a) => a.severity === "critical").length;
-  const closedIncidents = incidents.filter((i) => i.state === "closed").length;
+  const openAlertsCount = metrics?.open_alerts ?? openAlerts.length;
+  const criticalOpen = metrics?.open_critical ?? openAlerts.filter((a) => a.severity === "critical").length;
+  const closedIncidents = metrics?.closed_incidents ?? incidents.filter((i) => i.state === "closed").length;
+  const topOpenAlert = metrics?.top_open_alert !== undefined ? metrics.top_open_alert : (openAlerts[0] ?? null);
   const totalGroups = alerts[0]?.facts.batch_group_count;
 
   const getRuleDisplay = (a: Alert) => {
@@ -237,7 +251,7 @@ export default function OverviewPage() {
                 </Link>
 
                 <Link
-                  href="/alerts?state=new"
+                  href="/alerts?state=new,investigating,escalated"
                   className="bg-surface border border-border rounded-[14px] shadow-card p-4 sm:p-5 flex flex-col justify-between gap-3 hover:border-primary/45 transition-colors"
                 >
                   <div className="flex items-center justify-between gap-2">
@@ -248,7 +262,7 @@ export default function OverviewPage() {
                   </div>
                   <div className="flex items-baseline gap-2.5">
                     <strong className="text-[1.85rem] font-semibold tracking-[-0.04em] text-ink leading-none">
-                      <AnimatedCounter value={openAlerts.length} />
+                      <AnimatedCounter value={openAlertsCount} />
                     </strong>
                     <small className="text-[0.77rem] text-muted">
                       {metrics?.total_alerts ?? alerts.length} total
@@ -257,7 +271,7 @@ export default function OverviewPage() {
                 </Link>
 
                 <Link
-                  href="/alerts?severity=high"
+                  href="/alerts?severity=high,critical&state=new,investigating,escalated"
                   className="bg-surface border border-border rounded-[14px] shadow-card p-4 sm:p-5 flex flex-col justify-between gap-3 hover:border-primary/45 transition-colors"
                 >
                   <div className="flex items-center justify-between gap-2">
@@ -296,25 +310,25 @@ export default function OverviewPage() {
           </div>
 
           {/* Highest-Priority Open Alert Shortcut */}
-          {!loading && openAlerts.length > 0 && (
+          {!loading && topOpenAlert && (
             <Card className="px-4 py-3.5 sm:px-5 flex flex-wrap items-center justify-between gap-3 border-primary/25 bg-pale/55">
               <div className="flex items-center gap-3 min-w-0">
-                <RiskGauge risk={openAlerts[0].risk} severity={openAlerts[0].severity} />
+                <RiskGauge risk={topOpenAlert.risk} severity={topOpenAlert.severity} />
                 <div className="min-w-0">
                   <div className="flex items-center gap-2 flex-wrap">
                     <span className="text-[0.74rem] font-semibold uppercase tracking-wide text-primary">
                       Highest-priority open alert
                     </span>
-                    <SeverityBadge severity={openAlerts[0].severity} />
-                    <AlertStateBadge state={openAlerts[0].state} />
+                    <SeverityBadge severity={topOpenAlert.severity} />
+                    <AlertStateBadge state={topOpenAlert.state} />
                   </div>
                   <div className="text-[0.9rem] font-semibold text-ink truncate mt-0.5">
-                    {titleCase(openAlerts[0].asset_ref)} · {openAlerts[0].rule_ids.join(" · ")} ·{" "}
-                    <span className="text-muted font-medium tabular-nums">{openAlerts[0].source_ip}</span>
+                    {titleCase(topOpenAlert.asset_ref)} · {topOpenAlert.rule_ids.join(" · ")} ·{" "}
+                    <span className="text-muted font-medium tabular-nums">{topOpenAlert.source_ip}</span>
                   </div>
                 </div>
               </div>
-              <Link href={`/investigation?alert=${encodeURIComponent(openAlerts[0].id)}`}>
+              <Link href={`/investigation?alert=${encodeURIComponent(topOpenAlert.id)}`}>
                 <Button variant="primary" size="sm">
                   Investigate top alert
                   <ChevronRight className="h-4 w-4" />
