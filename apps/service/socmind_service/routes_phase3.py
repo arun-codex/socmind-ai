@@ -905,6 +905,8 @@ def get_monitoring_stats(
     _ctx: AuthContext = Depends(require_staff),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
+    if data_mode == "live" and _ctx.user.role == "viewer":
+        raise api_error(403, "FORBIDDEN", "Viewer role cannot access live telemetry.")
     now = datetime.now(timezone.utc)
     start_dt = from_ts.astimezone(timezone.utc) if from_ts else _range_cutoff(range_key, now)
     end_dt = to_ts.astimezone(timezone.utc) if to_ts else now
@@ -1089,6 +1091,8 @@ def list_monitoring_events(
     _ctx: AuthContext = Depends(require_staff),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
+    if data_mode == "live" and _ctx.user.role == "viewer":
+        raise api_error(403, "FORBIDDEN", "Viewer role cannot access live telemetry.")
     stmt = select(Event).where(Event.data_mode == data_mode)
     if severity:
         stmt = stmt.where(Event.severity == severity)
@@ -1144,6 +1148,8 @@ def list_quarantined_events(
     _ctx: AuthContext = Depends(require_staff),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
+    if data_mode == "live" and _ctx.user.role == "viewer":
+        raise api_error(403, "FORBIDDEN", "Viewer role cannot access live telemetry.")
     rows = db.scalars(
         select(FailedEventQuarantine)
         .where(FailedEventQuarantine.data_mode == data_mode)
@@ -1383,6 +1389,8 @@ def list_copilot_conversations(
     _ctx: AuthContext = Depends(require_staff),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
+    if data_mode == "live" and _ctx.user.role == "viewer":
+        raise api_error(403, "FORBIDDEN", "Viewer role cannot access live telemetry.")
     rows = db.scalars(
         select(CopilotConversation)
         .where(CopilotConversation.user_id == _ctx.user.id)

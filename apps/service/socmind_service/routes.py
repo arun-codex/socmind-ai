@@ -173,54 +173,14 @@ def ml_status(_ctx: AuthContext = Depends(require_staff)) -> dict[str, Any]:
 
 @router.post("/session/login", response_model=SessionOut, tags=["session"])
 def login(body: LoginIn, request: Request, response: Response, db: Session = Depends(get_db)) -> SessionOut:
-    check_same_origin(request)
-    settings = get_settings()
-    rid = get_request_id(request)
-    ip = _client_ip(request)
+    """Backward-compatible alias delegating strictly to /api/v1/auth/login.
 
-    rate_key = f"login:{body.handle}:{ip}"
-    if not rate_limiter.check(rate_key, settings.login_rate_limit_per_min, 60):
-        retry_sec = rate_limiter.retry_after(rate_key, 60) or 60
-        raise HTTPException(
-            status_code=429,
-            detail={
-                "code": "RATE_LIMITED",
-                "message": f"Too many sign-in attempts. Wait {retry_sec} seconds and try again.",
-                "request_id": str(rid),
-                "retry_after_seconds": retry_sec,
-            },
-            headers={"Retry-After": str(retry_sec)},
-        )
+    Ensures legacy clients cannot bypass MFA, progressive lockout, email verification,
+    pending-approval checks, account suspension, or dual rate limiting.
+    """
+    from socmind_service.routes_auth import auth_login
 
-    user = db.scalar(select(User).where(User.handle == body.handle))
-    if user is None or not user.active or not verify_password(user.password_hash, body.password):
-        record_audit(
-            db,
-            actor_id=user.id if user else None,
-            action="session.login",
-            target_type="user",
-            target_id=body.handle,
-            request_id=rid,
-            outcome="failure",
-            change_summary={"reason": "invalid_credentials"},
-        )
-        db.commit()
-        raise api_error(401, "INVALID_CREDENTIALS", "Invalid handle or password.", request)
-
-    raw_sid, raw_csrf, expires_at = create_user_session(db, user)
-    record_audit(
-        db,
-        actor_id=user.id,
-        action="session.login",
-        target_type="user",
-        target_id=str(user.id),
-        request_id=rid,
-        outcome="success",
-        change_summary={"role": user.role},
-    )
-    db.commit()
-    set_session_cookie(response, raw_sid, expires_at)
-    return SessionOut(user=UserOut.model_validate(user), csrf_token=raw_csrf, expires_at=expires_at)
+    return auth_login(body=body, request=request, response=response, db=db)
 
 
 @router.get("/session/status", tags=["session"])
@@ -241,10 +201,12 @@ def get_session_status(request: Request, db: Session = Depends(get_db)) -> dict[
     user = db.get(User, rec.user_id)
     if user is None or not user.active or user.pending_approval:
         return {"authenticated": False}
+    from socmind_service.routes_auth import to_user_out
+
     return {
         "authenticated": True,
         "session": SessionOut(
-            user=UserOut.model_validate(user),
+            user=to_user_out(user),
             csrf_token=derive_csrf_token(raw_sid),
             expires_at=rec.expires_at,
         ).model_dump(mode="json"),
@@ -253,8 +215,10 @@ def get_session_status(request: Request, db: Session = Depends(get_db)) -> dict[
 
 @router.get("/session", response_model=SessionOut, tags=["session"])
 def get_session(ctx: AuthContext = Depends(require_staff)) -> SessionOut:
+    from socmind_service.routes_auth import to_user_out
+
     return SessionOut(
-        user=UserOut.model_validate(ctx.user),
+        user=to_user_out(ctx.user),
         csrf_token=derive_csrf_token(ctx.raw_sid),
         expires_at=ctx.session.expires_at,
     )
