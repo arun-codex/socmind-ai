@@ -31,6 +31,7 @@ from socmind_service.models import (
 )
 from socmind_service.realtime import sse_broker
 from socmind_service.routes_infra import (
+    _check_infra_mode,
     _open_or_keep_incident,
     _require_collector,
     _utcnow,
@@ -455,6 +456,7 @@ def list_github_repos(
     _ctx: AuthContext = Depends(require_staff),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
+    _check_infra_mode(_ctx, data_mode)
     assets = db.scalars(
         select(InfraAsset).where(InfraAsset.asset_type == "github_repo", InfraAsset.data_mode == data_mode)
     ).all()
@@ -630,6 +632,7 @@ def metrics_series(
     _ctx: AuthContext = Depends(require_staff),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
+    _check_infra_mode(_ctx, data_mode)
     since = _utcnow() - timedelta(hours=hours)
     rows = db.scalars(
         select(InfraMetric)
@@ -673,6 +676,8 @@ def list_website_checks(
 ) -> dict[str, Any]:
     from socmind_service.models import WebsiteCheck
 
+    asset = db.get(InfraAsset, asset_id)
+    _check_infra_mode(_ctx, asset.data_mode if asset else None)
     since = _utcnow() - timedelta(hours=hours)
     rows = db.scalars(
         select(WebsiteCheck)
@@ -707,6 +712,7 @@ def unified_infra_timeline(
 ) -> dict[str, Any]:
     from socmind_service.models import InfraIncident, WebsiteCheck
 
+    _check_infra_mode(_ctx, data_mode)
     events: list[dict[str, Any]] = []
     assets = {a.id: a for a in db.scalars(select(InfraAsset).where(InfraAsset.data_mode == data_mode)).all()}
     if not assets:

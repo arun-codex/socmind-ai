@@ -607,8 +607,10 @@ export const api = {
   }) => request<import("./types").InfraAsset>("/infra/assets", { method: "POST", body: JSON.stringify(body) }),
   deleteInfraAsset: (id: string) =>
     request<{ deleted: boolean; id: string }>(`/infra/assets/${id}`, { method: "DELETE" }),
-  listInfraCollectors: () =>
-    request<{ items: import("./types").InfraCollector[]; total: number }>("/infra/collectors"),
+  listInfraCollectors: (mode?: DataMode) =>
+    request<{ items: import("./types").InfraCollector[]; total: number }>(
+      mode ? `/infra/collectors?data_mode=${mode}` : "/infra/collectors"
+    ),
   createInfraCollector: (body: {
     name: string;
     collector_type: import("./types").InfraCollector["collector_type"];
@@ -637,16 +639,20 @@ export const api = {
     if (params.data_mode) qs.set("data_mode", params.data_mode);
     return request<{ items: import("./types").InfraMetricPoint[]; total: number }>(`/infra/metrics?${qs.toString()}`);
   },
-  listDockerContainers: (asset_id?: string) => {
-    const qs = asset_id ? `?asset_id=${encodeURIComponent(asset_id)}` : "";
+  listDockerContainers: (asset_id?: string, data_mode: DataMode = "live") => {
+    const params = new URLSearchParams({ data_mode });
+    if (asset_id) params.set("asset_id", asset_id);
+    const qs = "?" + params.toString();
     return request<{ items: import("./types").DockerContainerItem[]; total: number }>(`/infra/docker/containers${qs}`);
   },
   listInfraIncidents: (status?: "open" | "resolved") => {
     const qs = status ? `?status=${status}` : "";
     return request<{ items: import("./types").InfraIncident[]; total: number }>(`/infra/incidents${qs}`);
   },
-  listNetworkDevices: (asset_id?: string) => {
-    const qs = asset_id ? `?asset_id=${encodeURIComponent(asset_id)}` : "";
+  listNetworkDevices: (asset_id?: string, data_mode: DataMode = "live") => {
+    const params = new URLSearchParams({ data_mode });
+    if (asset_id) params.set("asset_id", asset_id);
+    const qs = "?" + params.toString();
     return request<{
       items: Array<{
         id: string;
@@ -665,8 +671,10 @@ export const api = {
   },
   acknowledgeNetworkDevice: (deviceId: string) =>
     request<{ id: string; is_known: boolean }>(`/infra/networks/devices/${deviceId}/ack`, { method: "POST" }),
-  listEndpointEvents: (asset_id?: string) => {
-    const qs = asset_id ? `?asset_id=${encodeURIComponent(asset_id)}` : "";
+  listEndpointEvents: (asset_id?: string, data_mode: DataMode = "live") => {
+    const params = new URLSearchParams({ data_mode });
+    if (asset_id) params.set("asset_id", asset_id);
+    const qs = "?" + params.toString();
     return request<{
       items: Array<{
         id: string;

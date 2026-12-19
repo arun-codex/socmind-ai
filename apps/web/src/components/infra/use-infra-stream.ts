@@ -1,17 +1,21 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { useAuth } from "@/components/auth-provider";
+import { canReadLiveInfra } from "@/lib/classic-infra";
 
 export type InfraStreamStatus = "connected" | "reconnecting" | "disconnected";
 
 export function useInfraStream(onEvent?: (payload: Record<string, unknown>) => void, enabled = true) {
-  const [status, setStatus] = useState<InfraStreamStatus>(enabled ? "reconnecting" : "disconnected");
+  const { session } = useAuth();
+  const subscribe = enabled && canReadLiveInfra(session?.user.role);
+  const [status, setStatus] = useState<InfraStreamStatus>(subscribe ? "reconnecting" : "disconnected");
   const [lastEventAt, setLastEventAt] = useState<string | null>(null);
   const onEventRef = useRef(onEvent);
   onEventRef.current = onEvent;
 
   useEffect(() => {
-    if (!enabled) {
+    if (!subscribe) {
       setStatus("disconnected");
       return;
     }
@@ -22,7 +26,7 @@ export function useInfraStream(onEvent?: (payload: Record<string, unknown>) => v
 
     const connect = () => {
       if (closed) return;
-      setStatus(attempt === 0 ? "reconnecting" : "reconnecting");
+      setStatus("reconnecting");
       es = new EventSource("/api/v1/infra/stream", { withCredentials: true });
       es.onopen = () => {
         attempt = 0;
@@ -33,6 +37,7 @@ export function useInfraStream(onEvent?: (payload: Record<string, unknown>) => v
         setStatus("connected");
       });
       es.onmessage = (ev) => {
+        if (closed) return;
         attempt = 0;
         setStatus("connected");
         const now = new Date().toISOString();
@@ -60,7 +65,7 @@ export function useInfraStream(onEvent?: (payload: Record<string, unknown>) => v
       es?.close();
       if (timer) clearTimeout(timer);
     };
-  }, [enabled]);
+  }, [subscribe]);
 
   return { status, lastEventAt };
 }

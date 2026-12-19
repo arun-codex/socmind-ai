@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useState } from "react";
 import { Box, RefreshCw, ShieldAlert } from "lucide-react";
+import { useSocStore } from "@/store/use-soc-store";
 import { api } from "@/lib/api";
 import type { DockerContainerItem } from "@/lib/types";
 import { Button } from "@/components/ui/button";
@@ -9,6 +10,7 @@ import { Card } from "@/components/ui/card";
 import { EmptyState } from "@/components/ui/empty-state";
 
 export default function DockerContainersPage() {
+  const { dataMode } = useSocStore();
   const [items, setItems] = useState<DockerContainerItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -17,14 +19,14 @@ export default function DockerContainersPage() {
     setLoading(true);
     setError(null);
     try {
-      const res = await api.listDockerContainers();
+      const res = await api.listDockerContainers(undefined, dataMode);
       setItems(res.items);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load Docker snapshots.");
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [dataMode]);
 
   useEffect(() => {
     void load();

@@ -103,7 +103,7 @@ export default function CloudServersPage() {
         <EmptyState
           icon={<Server className="h-6 w-6" />}
           title="No cloud servers registered"
-          description="Register your Azure VM under System → Integrations and start collector/socmind_collector.py with a per-collector token to stream real telemetry."
+          description="Register your Azure VM via Live → Search → Integrations and start collector/socmind_collector.py with a per-collector token to stream real telemetry."
         />
       ) : (
         <div className="space-y-4">

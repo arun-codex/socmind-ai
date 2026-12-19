@@ -28,6 +28,9 @@ import {
 import { api } from "@/lib/api";
 import type { LiveEventItem, MonitoringStats } from "@/lib/types";
 import { formatUtcTime, titleCase } from "@/lib/utils";
+import { useAuth } from "@/components/auth-provider";
+import { useLiveTimeline } from "@/components/infra/use-live-timeline";
+import { canReadLiveInfra, matchesOutcome, monitorCsv, type MonitorRow } from "@/lib/classic-infra";
 import { useSocStore } from "@/store/use-soc-store";
 import { useTheme } from "@/components/theme-provider";
 import { ActivityChart } from "@/components/charts/activity-chart";
@@ -69,6 +72,16 @@ export default function MonitoringPage() {
   const [savedFilters, setSavedFilters] = useState<Array<{ id: string; name: string; filter_json: Record<string, unknown> }>>([]);
   const [newFilterName, setNewFilterName] = useState("");
 
+  const { session } = useAuth();
+  const canInspect = dataMode === "live" && canReadLiveInfra(session?.user.role);
+  const infraSelected = canInspect && categoryFilter === "infrastructure";
+  const timeline = useLiveTimeline(infraSelected ? session?.user.id : undefined, streamPaused);
+
+  useEffect(() => {
+    if (!canInspect && categoryFilter === "infrastructure") setCategoryFilter("");
+    setExpandedId(null);
+  }, [canInspect, categoryFilter, dataMode]);
+
   const loadSnapshot = useCallback(async () => {
     try {
       const [st, evs, sf] = await Promise.all([
@@ -76,6 +89,7 @@ export default function MonitoringPage() {
         api.listMonitoringEvents({ data_mode: dataMode, limit: 100 }),
         api.listSavedFilters("monitoring").catch(() => ({ items: [] })),
       ]);
+      if (useSocStore.getState().dataMode !== dataMode) return;
       setStats(st);
       setLiveEvents(evs.items);
       setSavedFilters(sf.items);
@@ -102,6 +116,7 @@ export default function MonitoringPage() {
   }, []);
 
   useEffect(() => {
+    setStats(null);
     void loadSnapshot();
   }, [loadSnapshot]);
 
@@ -133,6 +148,7 @@ export default function MonitoringPage() {
         }
         try {
           const parsed = JSON.parse((evt as MessageEvent).data) as LiveEventItem;
+          if (stopped || parsed.data_mode !== useSocStore.getState().dataMode) return;
           pushLiveEvent(parsed);
           setLastUpdatedAt(new Date());
         } catch {
@@ -156,7 +172,9 @@ export default function MonitoringPage() {
     connect();
     const statsPoll = setInterval(() => {
       if (!useSocStore.getState().streamPaused) {
-        api.getMonitoringStats({ data_mode: dataMode, range }).then(setStats).catch(() => {});
+        api.getMonitoringStats({ data_mode: dataMode, range }).then((result) => {
+          if (!stopped && useSocStore.getState().dataMode === dataMode) setStats(result);
+        }).catch(() => {});
       }
     }, 5000);
 
@@ -168,9 +186,10 @@ export default function MonitoringPage() {
     };
   }, [dataMode, range, pushLiveEvent, loadSnapshot]);
 
-  const filteredEvents = liveEvents.filter((ev) => {
-    if (outcomeFilter && ev.outcome !== outcomeFilter) return false;
-    if (categoryFilter && ev.category !== categoryFilter) return false;
+  const buffer: MonitorRow[] = infraSelected ? timeline.rows : liveEvents;
+  const filteredEvents = buffer.filter((ev) => {
+    if (ev.data_mode !== dataMode || !matchesOutcome(ev, outcomeFilter)) return false;
+    if (!infraSelected && categoryFilter && ev.category !== categoryFilter) return false;
     if (search.trim()) {
       const q = search.trim().toLowerCase();
       const hay = `${ev.event_ref} ${ev.source_ip} ${ev.user_ref} ${ev.asset_ref} ${ev.category} ${ev.action} ${ev.source_name || ""}`.toLowerCase();
@@ -192,11 +211,7 @@ export default function MonitoringPage() {
   };
 
   const handleExportCsv = () => {
-    const header = "event_ref,occurred_at,category,source,source_ip,asset,user,action,outcome,country";
-    const rows = filteredEvents.map((e) =>
-      [e.event_ref, e.occurred_at, e.category, e.source_name || "", e.source_ip, e.asset_ref, e.user_ref, e.action, e.outcome, e.country_code || ""].join(",")
-    );
-    const blob = new Blob([[header, ...rows].join("\r\n")], { type: "text/csv" });
+    const blob = new Blob([monitorCsv(filteredEvents)], { type: "text/csv" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
@@ -398,7 +413,7 @@ export default function MonitoringPage() {
           <div className="flex items-center gap-2">
             <CardTitle>Live log explorer</CardTitle>
             <span className="text-[0.76rem] px-2 py-0.5 rounded-[6px] bg-soft border border-border text-muted tabular-nums">
-              {filteredEvents.length} / 200 max buffered
+              {filteredEvents.length} / 200 max buffered{infraSelected && !streamPaused ? ` · Infra: ${timeline.status}` : ""}
             </span>
           </div>
 
@@ -431,6 +446,7 @@ export default function MonitoringPage() {
               <option value="linux_auth">Linux auth</option>
               <option value="web_access">Web access</option>
               <option value="firewall">Firewall</option>
+              {canInspect && <option value="infrastructure">Infrastructure</option>}
             </select>
             <label className="inline-flex items-center gap-1.5 text-[0.8rem] text-secondary cursor-pointer px-2">
               <input
@@ -510,7 +526,8 @@ export default function MonitoringPage() {
               {filteredEvents.length === 0 ? (
                 <tr>
                   <td colSpan={10} className="py-10 text-center text-muted">
-                    No matching events in buffer. Start the Demo Simulator or ingest events to watch the live stream.
+                    {infraSelected ? timeline.empty
+                      : "No matching events in buffer. Start the Demo Simulator or ingest events to watch the live stream."}
                   </td>
                 </tr>
               ) : (
@@ -525,15 +542,21 @@ export default function MonitoringPage() {
                       <td className="py-2.5 px-2 font-medium">{titleCase(ev.severity)}</td>
                       <td className="py-2.5 px-2">{ev.category}</td>
                       <td className="py-2.5 px-2 truncate max-w-[140px]">{ev.source_name || "Import"}</td>
-                      <td className="py-2.5 px-2 tabular-nums font-medium text-ink">{ev.source_ip}</td>
+                      <td className="py-2.5 px-2 tabular-nums font-medium text-ink">{ev.source_ip || "—"}</td>
                       <td className="py-2.5 px-2">{ev.asset_ref}</td>
-                      <td className="py-2.5 px-2">{ev.user_ref}</td>
+                      <td className="py-2.5 px-2">{ev.user_ref || "—"}</td>
                       <td className="py-2.5 px-2">{ev.action}</td>
                       <td className="py-2.5 px-2">
-                        <span className={`inline-flex items-center gap-1 font-semibold ${ev.outcome === "failure" ? "text-danger" : "text-success"}`}>
-                          {ev.outcome === "failure" ? <X className="h-3.5 w-3.5" /> : <Check className="h-3.5 w-3.5" />}
-                          {titleCase(ev.outcome)}
-                        </span>
+                        {"observation" in ev ? (
+                          <span className={ev.outcome === "down" ? "text-danger font-semibold" : "font-semibold"}>
+                            {titleCase(ev.outcome)}
+                          </span>
+                        ) : (
+                          <span className={`inline-flex items-center gap-1 font-semibold ${ev.outcome === "failure" ? "text-danger" : "text-success"}`}>
+                            {ev.outcome === "failure" ? <X className="h-3.5 w-3.5" /> : <Check className="h-3.5 w-3.5" />}
+                            {titleCase(ev.outcome)}
+                          </span>
+                        )}
                       </td>
                       {showCols.country && <td className="py-2.5 pr-4 px-2">{ev.country_code || "—"}</td>}
                     </tr>
@@ -557,10 +580,10 @@ export default function MonitoringPage() {
                                 <Copy className="h-3 w-3" /> Copy JSON
                               </Button>
                               <Link
-                                href="/alerts"
+                                href={"detailUrl" in ev ? ev.detailUrl : "/alerts"}
                                 className="inline-flex items-center px-2.5 py-1 rounded-[7px] bg-tint text-primary font-semibold"
                               >
-                                View alerts
+                                {"detailUrl" in ev ? "View details" : "View alerts"}
                               </Link>
                             </div>
                           </div>

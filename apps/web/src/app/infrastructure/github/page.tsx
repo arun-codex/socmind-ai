@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useState } from "react";
 import { GitBranch, RefreshCw, ShieldAlert } from "lucide-react";
+import { useSocStore } from "@/store/use-soc-store";
 import { api } from "@/lib/api";
 import { useAuth } from "@/components/auth-provider";
 import { Button } from "@/components/ui/button";
@@ -28,6 +29,7 @@ interface GHRepo {
 }
 
 export default function GitHubReposPage() {
+  const { dataMode } = useSocStore();
   const { session } = useAuth();
   const canSync = session?.user.role === "admin" || session?.user.role === "analyst";
   const [status, setStatus] = useState<{ token_configured: boolean; webhook_secret_configured: boolean } | null>(null);
@@ -40,7 +42,7 @@ export default function GitHubReposPage() {
     setLoading(true);
     setError(null);
     try {
-      const [sRes, rRes] = await Promise.all([api.getGitHubStatus(), api.listGitHubRepos()]);
+      const [sRes, rRes] = await Promise.all([api.getGitHubStatus(), api.listGitHubRepos(dataMode)]);
       setStatus(sRes);
       setRepos(rRes.items);
     } catch (err) {
@@ -48,7 +50,7 @@ export default function GitHubReposPage() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [dataMode]);
 
   useEffect(() => {
     void load();
@@ -99,7 +101,7 @@ export default function GitHubReposPage() {
         <EmptyState
           icon={<GitBranch className="h-6 w-6" />}
           title="No GitHub repositories registered"
-          description="Register a repository (owner/repo) as type github_repo under System → Integrations and set GITHUB_TOKEN on the backend to enable read-only sync."
+          description="Register a repository (owner/repo) as type github_repo via Live → Search → Integrations and set GITHUB_TOKEN on the backend to enable read-only sync."
         />
       ) : (
         <div className="grid gap-4 md:grid-cols-2">

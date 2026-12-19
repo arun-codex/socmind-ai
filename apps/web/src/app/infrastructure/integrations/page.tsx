@@ -31,10 +31,10 @@ export default function IntegrationsPage() {
     setLoading(true);
     setError(null);
     try {
-      const aRes = await api.listInfraAssets();
+      const aRes = await api.listInfraAssets({ data_mode: "live" });
       setAssets(aRes.items);
       if (canRead) {
-        const cRes = await api.listInfraCollectors();
+        const cRes = await api.listInfraCollectors("live");
         setCollectors(cRes.items);
       }
     } catch (err) {

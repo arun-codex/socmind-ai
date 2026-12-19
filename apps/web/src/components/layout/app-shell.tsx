@@ -7,7 +7,6 @@ import {
   Activity,
   Bell,
   Bot,
-  Box,
   CircleHelp,
   Command,
   FileSpreadsheet,
@@ -15,10 +14,8 @@ import {
   FlaskConical,
   FolderKanban,
   Gauge,
-  GitBranch,
   Globe2,
   HeartPulse,
-  Laptop,
   LayoutDashboard,
   LogOut,
   Logs,
@@ -26,7 +23,6 @@ import {
   Moon,
   PanelLeft,
   Play,
-  Plug,
   Radio,
   ScanLine,
   Search,
@@ -38,9 +34,10 @@ import {
   Sun,
   Upload,
   User as UserIcon,
-  Wifi,
   WifiOff,
 } from "lucide-react";
+import { useQuery } from "@tanstack/react-query";
+import { canReadLiveInfra, findInfraPages } from "@/lib/classic-infra";
 import { api } from "@/lib/api";
 import type { Alert, MLStatus, NotificationItem } from "@/lib/types";
 import { titleCase } from "@/lib/utils";
@@ -135,6 +132,17 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     };
   }, [session, pathname, selectedImportId, dataMode]);
 
+  const showLiveHealth = healthOpen && dataMode === "live" && canReadLiveInfra(session?.user.role);
+  const health = useQuery({
+    queryKey: ["classic-health", session?.user.id, "live"],
+    queryFn: () => api.getInfraOverview("live"),
+    enabled: showLiveHealth,
+    refetchInterval: showLiveHealth ? 15_000 : false,
+    staleTime: 0,
+    gcTime: 0,
+    retry: false,
+  });
+
   const cmdActions = useMemo(
     () => [
       { label: "Go to Dashboard", hint: "/", action: () => router.push("/") },
@@ -156,8 +164,12 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const filteredCmds = useMemo(() => {
     const q = cmdQuery.trim().toLowerCase();
     if (!q) return cmdActions;
-    return cmdActions.filter((c) => c.label.toLowerCase().includes(q) || c.hint.toLowerCase().includes(q));
-  }, [cmdActions, cmdQuery]);
+    const matches = cmdActions.filter((c) => c.label.toLowerCase().includes(q) || c.hint.toLowerCase().includes(q));
+    const infra = findInfraPages(q, dataMode, session?.user.role);
+    return matches.concat(infra.map(({ label, href }) => ({
+      label, hint: "Infrastructure", action: () => router.push(href),
+    })));
+  }, [cmdActions, cmdQuery, dataMode, session?.user.role, router]);
 
   const searchHits = useMemo(() => {
     const q = cmdQuery.trim().toLowerCase();
@@ -199,56 +211,48 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   const sections = [
     {
-      title: "Command Center",
+      title: "Overview",
       items: [
-        { href: "/infrastructure/command-center", label: "Command Center", icon: Gauge },
-        { href: "/", label: "Overview", icon: LayoutDashboard },
+        { href: "/", label: "Dashboard", icon: LayoutDashboard },
         { href: "/monitoring", label: "Live Monitoring", icon: Radio },
-        { href: "/alerts", label: "Security Alerts", icon: ShieldAlert, count: openAlerts.length },
-        { href: "/investigation", label: "Investigations", icon: Activity },
+        { href: "/threat-map", label: "Threat Map", icon: Globe2 },
       ],
     },
     {
-      title: "Infrastructure",
+      title: "Security Operations",
       items: [
-        { href: "/infrastructure/websites", label: "Websites", icon: Globe2 },
-        { href: "/infrastructure/servers", label: "Cloud Servers", icon: Server },
-        { href: "/infrastructure/networks", label: "Wi-Fi & Networks", icon: Wifi },
-        { href: "/infrastructure/endpoints", label: "Endpoints", icon: Laptop },
-        { href: "/infrastructure/docker", label: "Docker Containers", icon: Box },
-        { href: "/infrastructure/github", label: "GitHub Repositories", icon: GitBranch },
+        { href: "/investigation", label: "Investigation", icon: Activity },
+        { href: "/alerts", label: "Alerts", icon: ShieldAlert, count: openAlerts.length },
+        { href: "/incidents", label: "Incidents", icon: FolderKanban },
+        { href: "/events", label: "Event Explorer", icon: Logs },
+        { href: "/sources", label: "Log Sources", icon: Server },
       ],
     },
     {
       title: "Intelligence",
       items: [
-        { href: "/threat-map", label: "Threat Intelligence", icon: ScanLine },
         { href: "/copilot", label: "AI Copilot", icon: Bot },
-        { href: "/ml", label: "Analytics", icon: Gauge },
-        { href: "/reports", label: "Reports", icon: FileText },
+        { href: "/rules", label: "Detection Rules", icon: ScanLine },
+        { href: "/ml", label: "ML Evaluation", icon: FlaskConical },
+        { href: "/benchmarks", label: "Benchmarks", icon: Gauge },
       ],
     },
     {
-      title: "System",
+      title: "Management",
       items: [
-        { href: "/infrastructure/integrations", label: "Integrations", icon: Plug },
+        { href: "/demo", label: "Demo Simulator", icon: Play },
+        { href: "/imports", label: "Imports", icon: FileSpreadsheet },
+        { href: "/reports", label: "Reports", icon: FileText },
+        { href: "/notifications", label: "Notifications", icon: Bell, count: unreadNotifs || undefined },
         ...(session.user.role === "admin"
           ? [
+              { href: "/admin", label: "Administration", icon: ShieldCheck },
               { href: "/admin/users", label: "User Management", icon: UserIcon },
               { href: "/admin/audit-logs", label: "Auth Audit Logs", icon: Logs },
-              { href: "/admin", label: "Administration", icon: ShieldCheck },
             ]
           : []),
         { href: "/settings/security", label: "Security", icon: ShieldCheck },
         { href: "/settings", label: "Settings", icon: Settings },
-        { href: "/notifications", label: "Notifications", icon: Bell, count: unreadNotifs || undefined },
-        { href: "/demo", label: "Demo Simulator", icon: Play },
-        { href: "/imports", label: "Imports", icon: FileSpreadsheet },
-        { href: "/incidents", label: "Incidents", icon: FolderKanban },
-        { href: "/events", label: "Event Explorer", icon: Logs },
-        { href: "/sources", label: "Log Sources", icon: Server },
-        { href: "/rules", label: "Detection Rules", icon: ScanLine },
-        { href: "/benchmarks", label: "Benchmarks", icon: FlaskConical },
       ],
     },
   ];
@@ -531,7 +535,15 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         )}
 
         <main className="max-w-[1680px] mx-auto px-3 sm:px-6 lg:px-8 py-5 pb-12 space-y-5">
-          {children}
+          {pathname.startsWith("/infrastructure/") ? (
+            <React.Fragment key={`${session.user.id}:${dataMode}`}>
+              {dataMode === "live" && !canReadLiveInfra(session.user.role) ? (
+                <p role="status">Live infrastructure requires an analyst or administrator account.</p>
+              ) : pathname === "/infrastructure/integrations" && dataMode === "demo" ? (
+                <p role="status">Switch to Live to manage infrastructure integrations.</p>
+              ) : children}
+            </React.Fragment>
+          ) : children}
         </main>
       </div>
 
@@ -690,7 +702,15 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           )}
           <div className="flex justify-between">
             <span className="text-muted">Active Data Mode</span>
-            <b className="text-ink">{titleCase(dataMode)}</b>
+            <b className="text-ink">
+              {showLiveHealth ? (
+                <Link href="/infrastructure/command-center" onClick={() => setHealthOpen(false)}
+                  title="Open Command Center" className="hover:underline">
+                  Live · {health.isError ? "Unavailable" : health.data?.data_mode === "live"
+                    ? `${health.data.by_status.online}/${health.data.total_assets} online` : "Checking…"}
+                </Link>
+              ) : titleCase(dataMode)}
+            </b>
           </div>
           <div className="flex justify-between">
             <span className="text-muted">Signed-in User</span>

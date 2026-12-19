@@ -151,7 +151,7 @@ export default function CommandCenterPage() {
         </div>
         {timeline.length === 0 ? (
           <p className="text-sm text-muted py-4 text-center">
-            No live infrastructure events recorded yet. Connect a collector or run a website check under System → Integrations.
+            No live infrastructure events recorded yet. Connect a collector or run a website check via Live → Search → Integrations.
           </p>
         ) : (
           <div className="divide-y divide-border/60">

@@ -201,6 +201,16 @@ def test_infra_overview_assets_collector_auth_and_idempotency(infra_client: Test
     )
     assert rd1.status_code == 200 and rd1.json()["accepted"] == 1
     assert len(infra_client.get("/api/v1/infra/docker/containers").json()["items"]) == 1
+    # Navigation in Demo must not return snapshots, collectors or incidents from Live.
+    for route in ("docker/containers", "collectors", "timeline"):
+        response = infra_client.get(f"/api/v1/infra/{route}?data_mode=demo")
+        assert response.status_code == 200
+        assert response.json()["items"] == []
+    for mode, expected in (("demo", 0), ("live", 1)):
+        response = infra_client.get(f"/api/v1/infra/overview?data_mode={mode}")
+        assert response.status_code == 200
+        assert response.json()["collectors_total"] == expected
+
     assert len(infra_client.get("/api/v1/infra/incidents?status=open").json()["items"]) == 1
 
     # Revoked collector token rejected immediately

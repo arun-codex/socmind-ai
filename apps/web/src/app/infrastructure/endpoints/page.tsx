@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useState } from "react";
 import { Laptop, RefreshCw, ShieldAlert } from "lucide-react";
+import { useSocStore } from "@/store/use-soc-store";
 import { api } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -19,6 +20,7 @@ interface EndpointEvent {
 }
 
 export default function EndpointsPage() {
+  const { dataMode } = useSocStore();
   const [events, setEvents] = useState<EndpointEvent[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -27,14 +29,14 @@ export default function EndpointsPage() {
     setLoading(true);
     setError(null);
     try {
-      const res = await api.listEndpointEvents();
+      const res = await api.listEndpointEvents(undefined, dataMode);
       setEvents(res.items);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load endpoint events.");
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [dataMode]);
 
   useEffect(() => {
     void load();

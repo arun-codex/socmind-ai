@@ -53,6 +53,15 @@ _MAX_PAST_AGE = timedelta(days=7)
 _STALE_COLLECTOR_AFTER = timedelta(minutes=5)
 
 
+def _check_infra_mode(ctx: AuthContext, mode: DataMode | None) -> None:
+    # Unfiltered reads can include live assets.
+    if mode != "demo" and ctx.user.role == "viewer":
+        raise HTTPException(
+            status_code=403,
+            detail={"code": "FORBIDDEN", "message": "Live infrastructure requires analyst access."},
+        )
+
+
 def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
@@ -339,6 +348,7 @@ def infra_overview(
     _ctx: AuthContext = Depends(require_staff),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
+    _check_infra_mode(_ctx, data_mode)
     assets = db.scalars(select(InfraAsset).where(InfraAsset.data_mode == data_mode)).all()
     by_type: dict[str, int] = {}
     by_status: dict[str, int] = {"online": 0, "degraded": 0, "offline": 0, "unknown": 0}
@@ -346,7 +356,12 @@ def infra_overview(
         by_type[a.asset_type] = by_type.get(a.asset_type, 0) + 1
         by_status[a.status] = by_status.get(a.status, 0) + 1
 
-    collectors = db.scalars(select(InfraCollector).where(InfraCollector.active.is_(True))).all()
+    # Unscoped tokens belong to neither mode. Only count mode-specific collectors.
+    collectors = db.scalars(
+        select(InfraCollector)
+        .join(InfraAsset, InfraAsset.id == InfraCollector.asset_id)
+        .where(InfraCollector.active.is_(True), InfraAsset.data_mode == data_mode)
+    ).all()
     now = _utcnow()
     active_hb = 0
     for c in collectors:
@@ -381,6 +396,7 @@ def list_assets(
     _ctx: AuthContext = Depends(require_staff),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
+    _check_infra_mode(_ctx, data_mode)
     stmt = select(InfraAsset).order_by(InfraAsset.asset_type.asc(), InfraAsset.name.asc())
     if asset_type:
         stmt = stmt.where(InfraAsset.asset_type == asset_type)
@@ -507,10 +523,17 @@ def delete_asset(
 
 @router_infra.get("/collectors")
 def list_collectors(
+    data_mode: DataMode | None = Query(default=None),
     _ctx: AuthContext = Depends(require_analyst),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    rows = db.scalars(select(InfraCollector).order_by(InfraCollector.created_at.desc())).all()
+    stmt = select(InfraCollector).order_by(InfraCollector.created_at.desc())
+    if data_mode:
+        # Keep unscoped tokens manageable alongside the scoped ones.
+        stmt = stmt.outerjoin(InfraAsset, InfraAsset.id == InfraCollector.asset_id).where(
+            (InfraAsset.data_mode == data_mode) | InfraCollector.asset_id.is_(None)
+        )
+    rows = db.scalars(stmt).all()
     return {"items": [_collector_to_dict(c) for c in rows], "total": len(rows)}
 
 
@@ -827,6 +850,7 @@ def query_metrics(
     _ctx: AuthContext = Depends(require_staff),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
+    _check_infra_mode(_ctx, data_mode)
     since = _utcnow() - timedelta(hours=hours)
     stmt = (
         select(InfraMetric)
@@ -862,6 +886,7 @@ def list_websites(
     _ctx: AuthContext = Depends(require_staff),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
+    _check_infra_mode(_ctx, data_mode)
     sites = db.scalars(
         select(InfraAsset)
         .where(InfraAsset.asset_type == "website", InfraAsset.data_mode == data_mode)
@@ -988,11 +1013,19 @@ def run_website_check(
 
 @router_infra.get("/docker/containers")
 def list_docker_containers(
+    data_mode: DataMode = Query(default="live"),
     asset_id: uuid.UUID | None = Query(default=None),
     _ctx: AuthContext = Depends(require_staff),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    stmt = select(DockerContainerSnapshot).order_by(desc(DockerContainerSnapshot.recorded_at)).limit(500)
+    _check_infra_mode(_ctx, data_mode)
+    stmt = (
+        select(DockerContainerSnapshot)
+        .join(InfraAsset, InfraAsset.id == DockerContainerSnapshot.asset_id)
+        .where(InfraAsset.data_mode == data_mode)
+        .order_by(desc(DockerContainerSnapshot.recorded_at))
+        .limit(500)
+    )
     if asset_id:
         stmt = stmt.where(DockerContainerSnapshot.asset_id == asset_id)
     rows = db.scalars(stmt).all()
@@ -1027,6 +1060,7 @@ def list_infra_incidents(
     _ctx: AuthContext = Depends(require_staff),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
+    _check_infra_mode(_ctx, None)
     stmt = select(InfraIncident).order_by(desc(InfraIncident.opened_at)).limit(200)
     if status_filter:
         stmt = stmt.where(InfraIncident.status == status_filter)
@@ -1085,6 +1119,7 @@ async def stream_infra(
     request: Request,
     _ctx: AuthContext = Depends(require_staff),
 ) -> StreamingResponse:
+    _check_infra_mode(_ctx, None)
     q = sse_broker.subscribe_infra()
 
     async def gen():

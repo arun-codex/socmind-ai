@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useState } from "react";
 import { Check, RefreshCw, ShieldAlert, Wifi } from "lucide-react";
+import { useSocStore } from "@/store/use-soc-store";
 import { api } from "@/lib/api";
 import { useAuth } from "@/components/auth-provider";
 import { Button } from "@/components/ui/button";
@@ -22,6 +23,7 @@ interface NetDevice {
 }
 
 export default function NetworksPage() {
+  const { dataMode } = useSocStore();
   const { session } = useAuth();
   const isAdmin = session?.user.role === "admin";
   const [devices, setDevices] = useState<NetDevice[]>([]);
@@ -32,14 +34,14 @@ export default function NetworksPage() {
     setLoading(true);
     setError(null);
     try {
-      const res = await api.listNetworkDevices();
+      const res = await api.listNetworkDevices(undefined, dataMode);
       setDevices(res.items);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load network devices.");
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [dataMode]);
 
   useEffect(() => {
     void load();
@@ -81,7 +83,7 @@ export default function NetworksPage() {
         <EmptyState
           icon={<Wifi className="h-6 w-6" />}
           title="No network devices reported yet"
-          description="Register a router/network asset under System → Integrations and run collector/network_collector.py with a collector token. No simulated devices are shown."
+          description="Register a router/network asset via Live → Search → Integrations and run collector/network_collector.py with a collector token. No simulated devices are shown."
         />
       ) : (
         <Card className="overflow-x-auto">
