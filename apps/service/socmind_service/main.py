@@ -11,6 +11,7 @@ from fastapi.responses import JSONResponse
 
 from socmind_service.db import Base, get_engine, session_scope
 from socmind_service.routes import router
+from socmind_service.routes_auth import router_auth
 from socmind_service.routes_gemini import router_gemini
 from socmind_service.routes_phase3 import router_v3
 from socmind_service.security import get_request_id
@@ -89,5 +90,6 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
 
 
 app.include_router(router)
+app.include_router(router_auth)
 app.include_router(router_v3)
 app.include_router(router_gemini)

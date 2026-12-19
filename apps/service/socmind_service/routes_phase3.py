@@ -59,6 +59,7 @@ from socmind_service.security import (
     rate_limiter,
     require_admin,
     require_csrf,
+    require_csrf_analyst,
     require_staff,
 )
 from socmind_service.simulator import demo_simulator
@@ -1311,7 +1312,7 @@ def get_demo_status(_ctx: AuthContext = Depends(require_staff)) -> dict[str, Any
 
 
 @router_v3.post("/demo/start", tags=["demo"])
-def start_demo(body: DemoStartIn, _ctx: AuthContext = Depends(require_csrf)) -> dict[str, Any]:
+def start_demo(body: DemoStartIn, _ctx: AuthContext = Depends(require_csrf_analyst)) -> dict[str, Any]:
     return demo_simulator.start(
         scenario=body.scenario,
         seed=body.seed,
@@ -1322,22 +1323,22 @@ def start_demo(body: DemoStartIn, _ctx: AuthContext = Depends(require_csrf)) -> 
 
 
 @router_v3.post("/demo/pause", tags=["demo"])
-def pause_demo(_ctx: AuthContext = Depends(require_csrf)) -> dict[str, Any]:
+def pause_demo(_ctx: AuthContext = Depends(require_csrf_analyst)) -> dict[str, Any]:
     return demo_simulator.pause()
 
 
 @router_v3.post("/demo/resume", tags=["demo"])
-def resume_demo(_ctx: AuthContext = Depends(require_csrf)) -> dict[str, Any]:
+def resume_demo(_ctx: AuthContext = Depends(require_csrf_analyst)) -> dict[str, Any]:
     return demo_simulator.resume()
 
 
 @router_v3.post("/demo/stop", tags=["demo"])
-def stop_demo(_ctx: AuthContext = Depends(require_csrf)) -> dict[str, Any]:
+def stop_demo(_ctx: AuthContext = Depends(require_csrf_analyst)) -> dict[str, Any]:
     return demo_simulator.stop()
 
 
 @router_v3.post("/demo/reset", tags=["demo"])
-def reset_demo(_ctx: AuthContext = Depends(require_csrf)) -> dict[str, Any]:
+def reset_demo(_ctx: AuthContext = Depends(require_csrf_analyst)) -> dict[str, Any]:
     return demo_simulator.reset_demo_session()
 
 

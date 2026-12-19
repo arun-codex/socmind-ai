@@ -22,7 +22,24 @@ from socmind_service.config import get_settings
 from socmind_service.db import get_db
 from socmind_service.models import SessionRecord, User
 
-_ph = PasswordHasher()
+# Tuned Argon2id parameters suitable for 2 vCPU / 3.8 GiB RAM VMs
+_ph = PasswordHasher(time_cost=2, memory_cost=65536, parallelism=2)
+
+
+def validate_password_strength(password: str) -> list[str]:
+    """Return a list of password requirement failures (empty list means valid)."""
+    errors: list[str] = []
+    if len(password) < 12:
+        errors.append("Password must be at least 12 characters long.")
+    if not any(c.islower() for c in password):
+        errors.append("Password must contain at least one lowercase letter.")
+    if not any(c.isupper() for c in password):
+        errors.append("Password must contain at least one uppercase letter.")
+    if not any(c.isdigit() for c in password):
+        errors.append("Password must contain at least one digit.")
+    if not any(not c.isalnum() for c in password):
+        errors.append("Password must contain at least one symbol.")
+    return errors
 
 
 def hash_password(password: str) -> str:
@@ -187,20 +204,26 @@ def require_staff(request: Request, db: Session = Depends(get_db)) -> AuthContex
     token_hash = digest_token(raw_sid)
     rec = db.scalar(select(SessionRecord).where(SessionRecord.token_digest == token_hash))
     now = datetime.now(timezone.utc)
-    if rec is None or rec.expires_at <= now:
-        if rec is not None:
+    if rec is None or rec.expires_at <= now or rec.revoked_at is not None:
+        if rec is not None and rec.expires_at <= now:
             db.delete(rec)
             db.commit()
         raise api_error(401, "SESSION_EXPIRED", "Session expired or invalid. Please sign in.", request)
 
     user = db.get(User, rec.user_id)
-    if user is None or not user.active:
+    if user is None or not user.active or user.pending_approval:
         raise api_error(401, "ACCOUNT_DISABLED", "Account is inactive.", request)
 
     rec.seen_at = now
     db.add(rec)
     db.commit()
     return AuthContext(user=user, session=rec, raw_sid=raw_sid)
+
+
+def require_analyst(request: Request, ctx: AuthContext = Depends(require_staff)) -> AuthContext:
+    if ctx.user.role not in ("analyst", "admin"):
+        raise api_error(403, "FORBIDDEN", "SOC Analyst or Administrator privileges required.", request)
+    return ctx
 
 
 def require_admin(request: Request, ctx: AuthContext = Depends(require_staff)) -> AuthContext:
@@ -219,15 +242,34 @@ def require_csrf(request: Request, ctx: AuthContext = Depends(require_staff)) ->
     return ctx
 
 
-def create_user_session(db: Session, user: User) -> tuple[str, str, datetime]:
+def require_csrf_analyst(request: Request, ctx: AuthContext = Depends(require_csrf)) -> AuthContext:
+    if ctx.user.role not in ("analyst", "admin"):
+        raise api_error(403, "FORBIDDEN", "Read-only viewer role cannot modify SOC records.", request)
+    return ctx
+
+
+def create_user_session(
+    db: Session,
+    user: User,
+    *,
+    request: Request | None = None,
+    remember_me: bool = False,
+) -> tuple[str, str, datetime]:
     settings = get_settings()
     raw_sid, raw_csrf = new_session_tokens()
     now = datetime.now(timezone.utc)
-    expires_at = now + timedelta(hours=settings.session_ttl_hours)
+    ttl = timedelta(days=settings.remember_me_ttl_days) if remember_me else timedelta(hours=settings.session_ttl_hours)
+    expires_at = now + ttl
+    ip_addr = request.client.host if request and request.client else None
+    ua = (request.headers.get("user-agent") or "")[:300] if request else None
     rec = SessionRecord(
+        id=uuid.uuid4(),
         token_digest=digest_token(raw_sid),
         user_id=user.id,
         csrf_digest=digest_token(raw_csrf),
+        ip_address=ip_addr,
+        user_agent=ua or None,
+        remember_me=remember_me,
         created_at=now,
         seen_at=now,
         expires_at=expires_at,

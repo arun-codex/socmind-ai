@@ -99,14 +99,156 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 }
 
 export const api = {
-  // Session
-  login: async (handle: string, password: string): Promise<SessionInfo> => {
-    const data = await request<SessionInfo>("/session/login", {
+  // Session & Authentication v2
+  getAuthConfig: () =>
+    request<{
+      registration_enabled: boolean;
+      require_email_verification: boolean;
+      require_admin_approval: boolean;
+      remember_me_ttl_days: number;
+      session_ttl_hours: number;
+      mfa_available: boolean;
+      smtp: { configured: boolean; enabled: boolean; reason?: string | null };
+    }>("/auth/config"),
+  login: async (handle: string, password: string, rememberMe = false, totpCode?: string): Promise<SessionInfo> => {
+    const data = await request<SessionInfo>("/auth/login", {
       method: "POST",
-      body: JSON.stringify({ handle, password }),
+      body: JSON.stringify({
+        handle,
+        password,
+        remember_me: rememberMe,
+        ...(totpCode ? { totp_code: totpCode } : {}),
+      }),
     });
     setCsrfToken(data.csrf_token);
     return data;
+  },
+  register: (payload: {
+    full_name: string;
+    username: string;
+    email: string;
+    password: string;
+    confirm_password: string;
+    accepted_terms: boolean;
+  }) =>
+    request<{ user: User; pending_approval: boolean; email_verification_required: boolean; email_sent: boolean; message: string }>(
+      "/auth/register",
+      { method: "POST", body: JSON.stringify(payload) }
+    ),
+  verifyEmail: (token: string) =>
+    request<{ verified: boolean; message: string }>("/auth/verify-email", {
+      method: "POST",
+      body: JSON.stringify({ token }),
+    }),
+  resendVerification: (email: string) =>
+    request<{ message: string }>("/auth/resend-verification", {
+      method: "POST",
+      body: JSON.stringify({ email }),
+    }),
+  forgotPassword: (email: string) =>
+    request<{ message: string }>("/auth/forgot-password", {
+      method: "POST",
+      body: JSON.stringify({ email }),
+    }),
+  resetPassword: (payload: { token: string; new_password: string; confirm_password: string }) =>
+    request<{ reset: boolean; message: string }>("/auth/reset-password", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  changePassword: (payload: { current_password: string; new_password: string; confirm_password: string }) =>
+    request<{ changed: boolean; other_sessions_revoked: number }>("/auth/change-password", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  updateProfile: (full_name: string) =>
+    request<User>("/auth/profile", {
+      method: "PATCH",
+      body: JSON.stringify({ full_name }),
+    }),
+  listMySessions: () =>
+    request<{
+      items: Array<{
+        id: string;
+        ip_address: string | null;
+        user_agent: string | null;
+        remember_me: boolean;
+        created_at: string;
+        last_activity_at: string;
+        expires_at: string;
+        is_current: boolean;
+      }>;
+    }>("/auth/sessions"),
+  revokeSession: (sessionId: string) =>
+    request<void>(`/auth/sessions/${encodeURIComponent(sessionId)}`, { method: "DELETE" }),
+  logoutAllSessions: async () => {
+    const res = await request<{ sessions_revoked: number }>("/auth/logout-all", { method: "POST" });
+    setCsrfToken(null);
+    return res;
+  },
+  mfaSetup: (password: string) =>
+    request<{ secret: string; otpauth_uri: string; issuer: string; digits: number; period_seconds: number }>(
+      "/auth/mfa/setup",
+      { method: "POST", body: JSON.stringify({ password }) }
+    ),
+  mfaConfirm: (code: string) =>
+    request<{ mfa_enabled: boolean; recovery_codes: string[] }>("/auth/mfa/confirm", {
+      method: "POST",
+      body: JSON.stringify({ code }),
+    }),
+  mfaDisable: (password: string, code: string) =>
+    request<{ mfa_enabled: boolean }>("/auth/mfa/disable", {
+      method: "POST",
+      body: JSON.stringify({ password, code }),
+    }),
+  mfaRegenerateCodes: (password: string) =>
+    request<{ recovery_codes: string[] }>("/auth/mfa/recovery-codes", {
+      method: "POST",
+      body: JSON.stringify({ password }),
+    }),
+  getAdminUsersSummary: () =>
+    request<{
+      total_users: number;
+      active_users: number;
+      suspended_users: number;
+      pending_registrations: number;
+      verified_users: number;
+      active_sessions: number;
+      recent_logins_24h: number;
+      failed_logins_24h: number;
+    }>("/admin/users/summary"),
+  getAdminUsers: (params: { search?: string; role?: UserRole; status?: "active" | "suspended" | "pending" } = {}) => {
+    const qs = new URLSearchParams();
+    if (params.search) qs.set("search", params.search);
+    if (params.role) qs.set("role", params.role);
+    if (params.status) qs.set("status", params.status);
+    const q = qs.toString();
+    return request<{ items: User[] }>(`/admin/users${q ? `?${q}` : ""}`);
+  },
+  createAdminUser: (payload: {
+    full_name: string;
+    username: string;
+    email: string;
+    password: string;
+    role: UserRole;
+    active: boolean;
+    email_verified: boolean;
+  }) => request<User>("/admin/users", { method: "POST", body: JSON.stringify(payload) }),
+  approveAdminUser: (userId: string, role: UserRole) =>
+    request<User>(`/admin/users/${encodeURIComponent(userId)}/approve`, {
+      method: "POST",
+      body: JSON.stringify({ role }),
+    }),
+  revokeAdminUserSessions: (userId: string) =>
+    request<{ sessions_revoked: number }>(`/admin/users/${encodeURIComponent(userId)}/sessions`, { method: "DELETE" }),
+  initiateAdminPasswordReset: (userId: string) =>
+    request<{ sent: boolean }>(`/admin/users/${encodeURIComponent(userId)}/reset-password`, { method: "POST" }),
+  getAdminAuditLogs: (params: { action_prefix?: string; outcome?: "success" | "failure"; limit?: number } = {}) => {
+    const qs = new URLSearchParams();
+    if (params.action_prefix) qs.set("action_prefix", params.action_prefix);
+    if (params.outcome) qs.set("outcome", params.outcome);
+    if (params.limit) qs.set("limit", String(params.limit));
+    const q = qs.toString();
+    return request<{ items: AuditEntry[] }>(`/admin/audit-logs${q ? `?${q}` : ""}`);
   },
   getSessionStatus: async (): Promise<{ authenticated: boolean; session?: SessionInfo }> => {
     const res = await request<{ authenticated: boolean; session?: SessionInfo }>("/session/status");
@@ -123,7 +265,7 @@ export const api = {
     return data;
   },
   logout: async (): Promise<void> => {
-    await request<void>("/session/logout", { method: "POST" });
+    await request<void>("/auth/logout", { method: "POST" });
     setCsrfToken(null);
   },
 

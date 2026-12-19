@@ -13,7 +13,7 @@ interface AuthContextValue {
   clearAuthNotice: () => void;
   selectedImportId: string;
   setSelectedImportId: (id: string) => void;
-  login: (handle: string, password: string) => Promise<void>;
+  login: (handle: string, password: string, rememberMe?: boolean, totpCode?: string) => Promise<void>;
   logout: () => Promise<void>;
   refreshSession: () => Promise<void>;
 }
@@ -63,8 +63,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     };
   }, [refreshSession]);
 
-  const login = async (handle: string, password: string) => {
-    const s = await api.login(handle, password);
+  const login = async (handle: string, password: string, rememberMe = false, totpCode?: string) => {
+    const s = await api.login(handle, password, rememberMe, totpCode);
     setAuthNotice(null);
     setSession(s);
   };

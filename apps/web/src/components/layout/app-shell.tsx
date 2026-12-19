@@ -167,6 +167,13 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       .slice(0, 10);
   }, [openAlerts, cmdQuery]);
 
+  const PUBLIC_AUTH_ROUTES = ["/login", "/register", "/forgot-password", "/reset-password", "/verify-email"];
+  const isPublicAuthRoute = PUBLIC_AUTH_ROUTES.some((r) => pathname === r || pathname?.startsWith(`${r}/`));
+
+  if (isPublicAuthRoute) {
+    return <>{children}</>;
+  }
+
   if (loading) {
     return (
       <div className="min-h-dvh bg-bg flex items-center justify-center p-6">
@@ -221,8 +228,13 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         { href: "/reports", label: "Reports", icon: FileText },
         { href: "/notifications", label: "Notifications", icon: Bell, count: unreadNotifs || undefined },
         ...(session.user.role === "admin"
-          ? [{ href: "/admin", label: "Administration", icon: ShieldCheck }]
+          ? [
+              { href: "/admin", label: "Administration", icon: ShieldCheck },
+              { href: "/admin/users", label: "User Management", icon: UserIcon },
+              { href: "/admin/audit-logs", label: "Auth Audit Logs", icon: Logs },
+            ]
           : []),
+        { href: "/settings/security", label: "Security", icon: ShieldCheck },
         { href: "/settings", label: "Settings", icon: Settings },
       ],
     },

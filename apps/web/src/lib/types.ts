@@ -1,4 +1,4 @@
-export type UserRole = "analyst" | "admin";
+export type UserRole = "viewer" | "analyst" | "admin";
 export type DataMode = "demo" | "live";
 export type SeverityLevel = "critical" | "high" | "medium" | "low" | "informational";
 export type AlertState = "new" | "investigating" | "escalated" | "resolved" | "false_positive";
@@ -9,8 +9,47 @@ export type SourceStatus = "connected" | "connecting" | "disconnected" | "degrad
 export interface User {
   id: string;
   handle: string;
+  full_name?: string | null;
+  email?: string | null;
   role: UserRole;
   active: boolean;
+  pending_approval?: boolean;
+  email_verified_at?: string | null;
+  created_at?: string | null;
+  last_login_at?: string | null;
+  mfa_enabled?: boolean;
+}
+
+export interface AuthConfig {
+  registration_enabled: boolean;
+  require_email_verification: boolean;
+  require_admin_approval: boolean;
+  remember_me_ttl_days: number;
+  session_ttl_hours: number;
+  mfa_available: boolean;
+  smtp: { configured: boolean; enabled: boolean; reason?: string | null };
+}
+
+export interface ActiveSessionItem {
+  id: string;
+  ip_address: string | null;
+  user_agent: string | null;
+  remember_me: boolean;
+  created_at: string;
+  last_activity_at: string;
+  expires_at: string;
+  is_current: boolean;
+}
+
+export interface AdminUsersSummary {
+  total_users: number;
+  active_users: number;
+  suspended_users: number;
+  pending_registrations: number;
+  verified_users: number;
+  active_sessions: number;
+  recent_logins_24h: number;
+  failed_logins_24h: number;
 }
 
 export interface SessionInfo {

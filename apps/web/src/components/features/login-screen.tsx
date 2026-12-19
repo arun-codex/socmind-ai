@@ -1,8 +1,11 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
-import { AlertCircle, Eye, EyeOff, LockKeyhole, ShieldCheck, WifiOff } from "lucide-react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { AlertCircle, Eye, EyeOff, KeyRound, LockKeyhole, ShieldCheck, WifiOff } from "lucide-react";
 import { ApiError, api } from "@/lib/api";
+import type { AuthConfig } from "@/lib/types";
 import { useAuth } from "@/components/auth-provider";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -19,16 +22,21 @@ export function BrandLogo({ className = "h-9 w-9" }: { className?: string }) {
   );
 }
 
-export function LoginScreen() {
+export function LoginScreen({ redirectTo }: { redirectTo?: string }) {
+  const router = useRouter();
   const { login, isOnline, authNotice, clearAuthNotice } = useAuth();
-  const [handle, setHandle] = useState("");
+  const [identifier, setIdentifier] = useState("");
   const [password, setPassword] = useState("");
+  const [rememberMe, setRememberMe] = useState(false);
+  const [mfaRequired, setMfaRequired] = useState(false);
+  const [totpCode, setTotpCode] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [errorKind, setErrorKind] = useState<"credentials" | "rate_limit" | "unavailable" | null>(null);
   const [retryRemaining, setRetryRemaining] = useState<number>(0);
   const [workspaceLabel, setWorkspaceLabel] = useState<string | null>(null);
   const [apiReachable, setApiReachable] = useState<boolean | null>(null);
+  const [authConfig, setAuthConfig] = useState<AuthConfig | null>(null);
   const [busy, setBusy] = useState(false);
 
   const submitLockRef = useRef(false);
@@ -39,15 +47,19 @@ export function LoginScreen() {
       .getHealth()
       .then((h) => {
         if (!cancelled) {
-          setWorkspaceLabel(h.api_instance || h.service || "local-lab");
+          setWorkspaceLabel(h.api_instance || h.service || "socmind");
           setApiReachable(true);
         }
       })
       .catch(() => {
-        if (!cancelled) {
-          setApiReachable(false);
-        }
+        if (!cancelled) setApiReachable(false);
       });
+    api
+      .getAuthConfig()
+      .then((cfg) => {
+        if (!cancelled) setAuthConfig(cfg);
+      })
+      .catch(() => {});
     return () => {
       cancelled = true;
     };
@@ -70,17 +82,24 @@ export function LoginScreen() {
     setErrorKind(null);
     setBusy(true);
     try {
-      await login(handle.trim(), password);
+      await login(identifier.trim(), password, rememberMe, mfaRequired ? totpCode.trim() : undefined);
+      if (redirectTo && redirectTo.startsWith("/") && !redirectTo.startsWith("//")) {
+        router.push(redirectTo);
+      }
     } catch (err) {
       if (err instanceof ApiError) {
-        if (err.status === 429) {
+        if (err.code === "MFA_REQUIRED") {
+          setMfaRequired(true);
+          setErrorKind("credentials");
+          setError("Enter the 6-digit code from your authenticator app or a recovery code.");
+        } else if (err.status === 429) {
           const waitSec = err.retryAfterSeconds ?? 60;
           setRetryRemaining(waitSec);
           setErrorKind("rate_limit");
           setError(`Too many sign-in attempts. Wait ${waitSec} seconds before retrying.`);
         } else if (err.status === 401) {
           setErrorKind("credentials");
-          setError("Invalid staff handle or password. Check your entries and try again.");
+          setError(err.code === "INVALID_MFA_CODE" ? err.message : "Invalid email/username or password.");
         } else if (err.status >= 502 || err.status === 500) {
           setErrorKind("unavailable");
           setError("The authentication service is temporarily unavailable. Wait 30 seconds and retry.");
@@ -90,7 +109,7 @@ export function LoginScreen() {
         }
       } else {
         setErrorKind("unavailable");
-        setError("Unable to reach the authentication service. Confirm the local lab stack is running.");
+        setError("Unable to reach the authentication service.");
       }
     } finally {
       submitLockRef.current = false;
@@ -100,7 +119,7 @@ export function LoginScreen() {
 
   return (
     <div className="min-h-dvh bg-bg flex items-center justify-center p-4">
-      <Card className="w-full max-w-[432px] p-6 sm:p-8 space-y-6 border-border shadow-lg">
+      <Card className="w-full max-w-[440px] p-6 sm:p-8 space-y-6 border-border shadow-lg">
         <div className="space-y-3">
           <div className="flex items-center gap-3.5">
             <BrandLogo className="h-10 w-10 shrink-0" />
@@ -117,7 +136,7 @@ export function LoginScreen() {
           <div className="flex items-center justify-between gap-2 text-[0.75rem]">
             <span className="inline-flex items-center gap-1.5 rounded-full bg-soft border border-border px-2.5 py-0.5 font-medium text-secondary">
               <ShieldCheck className="h-3.5 w-3.5 text-primary" />
-              {workspaceLabel ? `Teaching lab · ${workspaceLabel}` : "Local teaching lab"}
+              {workspaceLabel ? `Workspace · ${workspaceLabel}` : "Protected workspace"}
             </span>
             {apiReachable === false && (
               <span className="inline-flex items-center gap-1 rounded-full bg-danger/10 border border-danger/30 px-2 py-0.5 font-medium text-danger">
@@ -142,23 +161,23 @@ export function LoginScreen() {
             className="flex items-center gap-2 rounded-[10px] border border-amber/35 bg-amber/10 px-3.5 py-2.5 text-[0.84rem] text-ink"
           >
             <WifiOff className="h-4 w-4 shrink-0 text-amber" />
-            <span>Your browser is offline. Reconnect to reach the local workspace.</span>
+            <span>Your browser is offline. Reconnect to reach the workspace.</span>
           </div>
         )}
 
         <form onSubmit={handleSubmit} className="space-y-4">
           <label className="block text-[0.875rem] font-medium text-ink">
-            Staff handle
+            Email or username
             <input
               type="text"
               autoComplete="username"
               autoCapitalize="none"
               spellCheck={false}
               required
-              maxLength={64}
-              value={handle}
-              onChange={(e) => setHandle(e.target.value)}
-              placeholder="Enter your staff handle"
+              maxLength={254}
+              value={identifier}
+              onChange={(e) => setIdentifier(e.target.value)}
+              placeholder="you@domain.com or username"
               className="mt-1.5 w-full rounded-[10px] border border-border bg-surface px-3.5 py-2.5 text-[0.95rem] text-ink placeholder:text-muted"
             />
           </label>
@@ -187,6 +206,41 @@ export function LoginScreen() {
               </button>
             </div>
           </label>
+
+          {mfaRequired && (
+            <label className="block text-[0.875rem] font-medium text-ink">
+              <span className="inline-flex items-center gap-1.5">
+                <KeyRound className="h-3.5 w-3.5 text-primary" />
+                Two-factor authentication code
+              </span>
+              <input
+                type="text"
+                inputMode="text"
+                autoComplete="one-time-code"
+                required
+                maxLength={16}
+                value={totpCode}
+                onChange={(e) => setTotpCode(e.target.value)}
+                placeholder="6-digit code or recovery code"
+                className="mt-1.5 w-full rounded-[10px] border border-border bg-surface px-3.5 py-2.5 text-[0.95rem] font-mono text-ink placeholder:text-muted"
+              />
+            </label>
+          )}
+
+          <div className="flex items-center justify-between gap-2 text-[0.82rem]">
+            <label className="inline-flex items-center gap-2 text-secondary cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={rememberMe}
+                onChange={(e) => setRememberMe(e.target.checked)}
+                className="h-4 w-4 rounded border-border accent-primary"
+              />
+              Remember me ({authConfig?.remember_me_ttl_days ?? 14} days)
+            </label>
+            <Link href="/forgot-password" className="text-primary font-medium hover:underline">
+              Forgot password?
+            </Link>
+          </div>
 
           {error && (
             <div
@@ -222,15 +276,23 @@ export function LoginScreen() {
           </Button>
         </form>
 
+        {authConfig?.registration_enabled && (
+          <div className="text-center text-[0.84rem] text-muted">
+            Need an account?{" "}
+            <Link href="/register" className="font-semibold text-primary hover:underline">
+              Create account
+            </Link>
+          </div>
+        )}
+
         <div className="rounded-[12px] bg-soft border border-border p-3.5 space-y-1.5 text-[0.78rem] text-muted">
           <div className="flex items-center gap-1.5 font-semibold text-secondary">
             <ShieldCheck className="h-4 w-4 text-primary" />
-            Protected teaching lab session
+            Hardened session security
           </div>
           <p>
-            Uses Argon2id password verification, HttpOnly SameSite=Strict session cookies, CSRF
-            protection, and server-side rate limiting. Use the local recovery CLI if an account
-            password needs resetting.
+            Protected by Argon2id hashing, HttpOnly SameSite=Strict session cookies, CSRF
+            validation, progressive lockout, and optional TOTP two-factor authentication.
           </p>
         </div>
       </Card>

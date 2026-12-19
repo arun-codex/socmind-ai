@@ -68,6 +68,7 @@ from socmind_service.security import (
     rate_limiter,
     require_admin,
     require_csrf,
+    require_csrf_analyst,
     require_staff,
     set_session_cookie,
     verify_password,
@@ -235,10 +236,10 @@ def get_session_status(request: Request, db: Session = Depends(get_db)) -> dict[
     from socmind_service.security import digest_token
     rec = db.scalar(select(SessionRecord).where(SessionRecord.token_digest == digest_token(raw_sid)))
     now = datetime.now(timezone.utc)
-    if rec is None or rec.expires_at <= now:
+    if rec is None or rec.expires_at <= now or rec.revoked_at is not None:
         return {"authenticated": False}
     user = db.get(User, rec.user_id)
-    if user is None or not user.active:
+    if user is None or not user.active or user.pending_approval:
         return {"authenticated": False}
     return {
         "authenticated": True,
@@ -383,7 +384,7 @@ async def create_import(
     request: Request,
     response: Response,
     file: UploadFile = File(...),
-    ctx: AuthContext = Depends(require_csrf),
+    ctx: AuthContext = Depends(require_csrf_analyst),
     db: Session = Depends(get_db),
 ) -> ImportOut:
     settings = get_settings()
@@ -740,7 +741,7 @@ def patch_alert(
     id: uuid.UUID,
     body: AlertEditIn,
     request: Request,
-    ctx: AuthContext = Depends(require_csrf),
+    ctx: AuthContext = Depends(require_csrf_analyst),
     db: Session = Depends(get_db),
 ) -> AlertOut:
     rid = get_request_id(request)
@@ -880,7 +881,7 @@ def create_alert_note(
     id: uuid.UUID,
     body: NoteIn,
     request: Request,
-    ctx: AuthContext = Depends(require_csrf),
+    ctx: AuthContext = Depends(require_csrf_analyst),
     db: Session = Depends(get_db),
 ) -> NoteOut:
     rid = get_request_id(request)
@@ -946,7 +947,7 @@ def create_incident_note(
     id: uuid.UUID,
     body: NoteIn,
     request: Request,
-    ctx: AuthContext = Depends(require_csrf),
+    ctx: AuthContext = Depends(require_csrf_analyst),
     db: Session = Depends(get_db),
 ) -> NoteOut:
     rid = get_request_id(request)
@@ -1021,7 +1022,7 @@ def list_incidents(
 def create_incident(
     body: CaseCreateIn,
     request: Request,
-    ctx: AuthContext = Depends(require_csrf),
+    ctx: AuthContext = Depends(require_csrf_analyst),
     db: Session = Depends(get_db),
 ) -> CaseOut:
     rid = get_request_id(request)
@@ -1093,7 +1094,7 @@ def patch_incident(
     id: uuid.UUID,
     body: CaseEditIn,
     request: Request,
-    ctx: AuthContext = Depends(require_csrf),
+    ctx: AuthContext = Depends(require_csrf_analyst),
     db: Session = Depends(get_db),
 ) -> CaseOut:
     rid = get_request_id(request)
@@ -1160,7 +1161,7 @@ def link_alert_to_incident(
     id: uuid.UUID,
     body: LinkIn,
     request: Request,
-    ctx: AuthContext = Depends(require_csrf),
+    ctx: AuthContext = Depends(require_csrf_analyst),
     db: Session = Depends(get_db),
 ) -> CaseOut:
     rid = get_request_id(request)

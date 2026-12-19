@@ -13,7 +13,7 @@ class StrictModel(BaseModel):
     model_config = ConfigDict(extra="forbid", from_attributes=True, protected_namespaces=())
 
 
-RoleType = Literal["analyst", "admin"]
+RoleType = Literal["viewer", "analyst", "admin"]
 ImportStateType = Literal["queued", "running", "complete", "failed"]
 OutcomeType = Literal["failure", "success"]
 SeverityType = Literal["informational", "low", "medium", "high", "critical"]
@@ -24,13 +24,22 @@ IncidentStateType = Literal["open", "investigating", "closed"]
 class UserOut(StrictModel):
     id: uuid.UUID
     handle: str = Field(min_length=1, max_length=64)
+    full_name: str | None = None
+    email: str | None = None
     role: RoleType
     active: bool
+    pending_approval: bool = False
+    email_verified_at: datetime | None = None
+    created_at: datetime | None = None
+    last_login_at: datetime | None = None
+    mfa_enabled: bool = False
 
 
 class UserUpdateIn(StrictModel):
     role: RoleType
     active: bool
+    full_name: str | None = Field(default=None, max_length=120)
+    pending_approval: bool | None = None
 
 
 class SessionOut(StrictModel):
@@ -40,8 +49,10 @@ class SessionOut(StrictModel):
 
 
 class LoginIn(StrictModel):
-    handle: str = Field(min_length=1, max_length=64)
+    handle: str = Field(min_length=1, max_length=254)
     password: str = Field(min_length=1, max_length=256)
+    remember_me: bool = False
+    totp_code: str | None = Field(default=None, max_length=16)
 
 
 class ImportOut(StrictModel):

@@ -21,9 +21,32 @@ class Settings(BaseSettings):
     cookie_name: str = "__Host-sid"
     cookie_secure: bool = False
     session_ttl_hours: int = 12
+    remember_me_ttl_days: int = 14
+
+    # Authentication & registration settings (public registration disabled by default)
+    registration_enabled: bool = False
+    require_email_verification: bool = True
+    require_admin_approval: bool = True
+    login_max_failed_attempts: int = 5
+    login_lockout_minutes: int = 15
+    password_reset_ttl_minutes: int = 30
+    email_verification_ttl_hours: int = 24
+    mfa_encryption_key: str = ""
+
+    # Optional SMTP email settings (disabled by default; never hardcode credentials)
+    smtp_enabled: bool = False
+    smtp_host: str = ""
+    smtp_port: int = 587
+    smtp_username: str = ""
+    smtp_password: str = ""
+    smtp_from_email: str = ""
+    smtp_use_tls: bool = True
+    smtp_timeout_seconds: int = 10
 
     # Rate limits
     login_rate_limit_per_min: int = 5
+    login_ip_rate_limit_per_min: int = 20
+    auth_rate_limit_per_min: int = 10
     import_rate_limit_per_min: int = 15
     ingest_rate_limit_per_min: int = 120
     ai_rate_limit_per_min: int = 20
