@@ -24,6 +24,10 @@ export function useInfraStream(onEvent?: (payload: Record<string, unknown>) => v
       if (closed) return;
       setStatus(attempt === 0 ? "reconnecting" : "reconnecting");
       es = new EventSource("/api/v1/infra/stream", { withCredentials: true });
+      es.onopen = () => {
+        attempt = 0;
+        setStatus("connected");
+      };
       es.addEventListener("ready", () => {
         attempt = 0;
         setStatus("connected");

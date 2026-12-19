@@ -27,7 +27,7 @@ class SSEBroker:
     def __init__(self) -> None:
         self._event_subs: set[asyncio.Queue[str]] = set()
         self._alert_subs: set[asyncio.Queue[str]] = set()
-        self._infra_subs: set[asyncio.Queue[str]] = set()
+        self._infra_subs: dict[asyncio.Queue[str], asyncio.AbstractEventLoop] = {}
 
     def subscribe_events(self) -> asyncio.Queue[str]:
         q: asyncio.Queue[str] = asyncio.Queue(maxsize=200)
@@ -47,11 +47,15 @@ class SSEBroker:
 
     def subscribe_infra(self) -> asyncio.Queue[str]:
         q: asyncio.Queue[str] = asyncio.Queue(maxsize=200)
-        self._infra_subs.add(q)
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = asyncio.get_event_loop()
+        self._infra_subs[q] = loop
         return q
 
     def unsubscribe_infra(self, q: asyncio.Queue[str]) -> None:
-        self._infra_subs.discard(q)
+        self._infra_subs.pop(q, None)
 
     def publish_event(self, payload: dict[str, Any]) -> None:
         msg = json.dumps(payload, default=str)
@@ -81,16 +85,23 @@ class SSEBroker:
 
     def publish_infra(self, payload: dict[str, Any]) -> None:
         msg = json.dumps(payload, default=str)
-        for q in list(self._infra_subs):
-            if q.full():
+
+        def _enqueue(queue: asyncio.Queue[str], data: str) -> None:
+            if queue.full():
                 try:
-                    q.get_nowait()
+                    queue.get_nowait()
                 except asyncio.QueueEmpty:
                     pass
             try:
-                q.put_nowait(msg)
+                queue.put_nowait(data)
             except asyncio.QueueFull:
                 pass
+
+        for q, loop in list(self._infra_subs.items()):
+            try:
+                loop.call_soon_threadsafe(_enqueue, q, msg)
+            except RuntimeError:
+                self._infra_subs.pop(q, None)
 
 
 sse_broker = SSEBroker()

@@ -17,11 +17,11 @@
 | Real local Linux collector → API → PG16 | **PASS** | 10 real metrics written to `socmind_p411` (`cpu_percent: 34.08`, `memory_percent: 76.46`, `disk_percent: 69.14`, `uptime_seconds: 15975.7`, `load_1m: 3.55`, `net_rx_bytes: 2770717980`, `net_tx_bytes: 1039866713`) |
 | Real `https://www.arunx.xyz/` probe → API → PG16 | **PASS** | `is_up: true`, HTTP `200`, `877 ms`, TLS expires `2027-02-18T06:40:47+00:00` (`60 days remaining`) |
 | Security detection & access controls (PG16 lab) | **PASS** | `cross_asset_blocked_403: true`, `slow_40min_no_false_positive: true`, `burst_5min_detected_and_resolved: true`, `revoked_collector_blocked_401: true` |
-| `verify_dashboard.cjs` Playwright browser & screenshots | **BLOCKED / NOT RUN** | Playwright Chromium download was interrupted by host runtime restart before completion |
+| `verify_dashboard.cjs` Playwright browser & screenshots | **PASS** | `PASS: local synthetic login, data delivery, automatic updates, layout and revocation` in 15s; 4 screenshots captured & visually inspected (`apps/web/v4-lab-shots-d226e1c6c0ec/`) — 0 horizontal overflow on desktop (1440×900) and mobile (390×844) |
 | Windows Event Log 4624/4625 on real Windows host | **UNVERIFIED** | Tested with mocked transport only (no authorized Windows host attached) |
 | SNMPv3 router polling | **NOT IMPLEMENTED** | `network_collector.py` uses `ip neigh`, gateway ping, and `/proc/net/dev` (`snmpv3: false`) |
 
-## 2. Bugs Found & Fixed Across Validation (Commits `13465a5`)
+## 2. Bugs Found & Fixed Across Validation (`13465a5` + final SSE fixes)
 
 1. **Linux auth backlog collapsed timestamps**: Now extracts original ISO-8601/syslog timestamp and normalizes to UTC (`collector/linux_auth_events.py`).
 2. **Replaced log larger than old file skipped entries**: Checkpoint now stores `(dev, inode, offset)` and stops cleanly at partial trailing newlines (`collector/socmind_collector.py`).
@@ -30,23 +30,22 @@
 5. **Asset deletion & website-check scoping**: `delete_asset` revokes scoped collectors; `ingest_website_check` enforces `collector.asset_id`.
 6. **Chart ordering & `data_mode` guards**: Switched website check history & metric series queries to `DESC` + `reversed()`; added `data_mode` + viewer-live guards on network & endpoint lists.
 7. **E2E login locators**: Updated `apps/web/e2e/helpers.ts` and `auth_rbac.spec.ts` to accessible `getByRole("textbox", { name: /Email or username/i })`.
+8. **SSE status stuck on `reconnecting`**: Added `es.onopen` handler in `use-infra-stream.ts`.
+9. **Thread-unsafe SSE publish from sync routes**: Changed `SSEBroker.publish_infra()` in `realtime.py` to store `(queue, loop)` and enqueue via `loop.call_soon_threadsafe()`.
+10. **Next.js rewrite proxy buffering SSE chunks**: Added unbuffered streaming route handler `apps/web/src/app/api/v1/infra/stream/route.ts` and `no-transform` / `X-Accel-Buffering: no` / `Content-Encoding: identity` headers on `/api/v1/infra/stream`.
 
-## 3. Local Preview Instructions
+## 3. Local Preview (Kept Running)
 
-```bash
-# With isolated PostgreSQL 16 running on 127.0.0.1:55433 (migrated to 0008):
-cd apps/service && DATABASE_URL="postgresql+psycopg://socmind_app:<APP_PW>@127.0.0.1:55433/socmind_p411" \
-  ENVIRONMENT=development COOKIE_SECURE=false ALLOWED_ORIGIN=http://127.0.0.1:13000 \
-  API_INSTANCE_ID=v4-lab-p411-01 AI_ENABLED=false AI_ALLOW_EXTERNAL_DATA=false \
-  uvicorn socmind_service.main:app --host 127.0.0.1 --port 18000
+- **Preview URL**: `http://127.0.0.1:13000` (API: `http://127.0.0.1:18000`, isolated PG16: `socmind_p411_pg` on `127.0.0.1:55433`, migrated to `0008_fix_users_role_check`).
+- **Screenshots**: `apps/web/v4-lab-shots-d226e1c6c0ec/` (`desktop-command.png`, `desktop-website.png`, `mobile-command.png`, `mobile-website.png`).
 
-cd apps/web && API_INTERNAL_URL=http://127.0.0.1:18000 npx next dev -H 127.0.0.1 -p 13000
-# Then run:
-cd apps/web && npx playwright install chromium && node /path/to/verify_dashboard.cjs
-```
+## 4. Final Production Readiness Verdict: **READY FOR STAGING / OWNER REVIEW (Azure Deploy Approval Pending)**
 
-## 4. Final Production Readiness Verdict: **NOT READY (1 Gate Remaining)**
+All automated release gates passed:
+- **Backend pytest**: 38/38 passed
+- **Isolated PostgreSQL 16** (`0001`→`0008`, viewer constraint, grants, backup/restore exact checksum match): PASS
+- **Real telemetry** (local Linux VM 10 metrics + `https://www.arunx.xyz/` HTTP 200 / 877 ms / TLS 60d): PASS
+- **Security detection & scoping** (cross-asset 403, 40-min no false positive, 5-min burst detected & resolved, revoked 401): PASS
+- **Playwright `verify_dashboard.cjs` + live SSE + screenshots (desktop & mobile)**: PASS
 
-Backend tests (**38/38**), isolated **PostgreSQL 16** migration chain (`0001`→`0008`) + viewer constraint + exact backup/restore checksum parity, live Linux & `https://www.arunx.xyz/` ingestion into PG16, security detection rules (burst vs 40-min spread, cross-asset `403`, revocation `401`), TypeScript, and clean 38-page Next.js build all **PASS**.
-
-Release remains **NOT READY** until Playwright Chromium finishes installing and `verify_dashboard.cjs` (plus screenshot visual review) passes cleanly against the running isolated local preview.
+Remaining non-blocking notes (explicitly documented): real Windows-host Event Log test (mock-verified only), SNMPv3 router polling (not implemented), and website visitor analytics (unavailable until a verified provider is connected). No production Azure deployment or merge into `main` has been performed.
