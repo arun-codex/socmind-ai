@@ -496,3 +496,107 @@ export interface AdminCopilotStatus {
   last_model_reported: string | null;
   recent_errors: Array<{ at_utc: string; code: string; category: string }>;
 }
+
+// Phase 4.0+: Unified Live Infrastructure Monitoring
+export type InfraAssetType = "website" | "vm" | "docker_host" | "router" | "endpoint" | "github_repo";
+export type InfraStatus = "online" | "degraded" | "offline" | "unknown";
+
+export interface InfraAsset {
+  id: string;
+  name: string;
+  asset_type: InfraAssetType;
+  target: string;
+  environment: "production" | "staging" | "personal" | "demo";
+  data_mode: DataMode;
+  enabled: boolean;
+  check_interval_seconds: number;
+  status: InfraStatus;
+  last_seen_at: string | null;
+  metadata_json: Record<string, unknown>;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface InfraOverview {
+  data_mode: DataMode;
+  total_assets: number;
+  by_type: Record<string, number>;
+  by_status: Record<InfraStatus, number>;
+  collectors_total: number;
+  collectors_healthy: number;
+  open_incidents: number;
+  gemini_external_telemetry_allowed: boolean;
+  updated_at: string;
+}
+
+export interface InfraCollector {
+  id: string;
+  name: string;
+  collector_type: "vm" | "docker" | "website_probe" | "network" | "endpoint" | "github";
+  asset_id: string | null;
+  token_prefix: string;
+  version: string | null;
+  active: boolean;
+  stale: boolean;
+  last_heartbeat_at: string | null;
+  last_ip: string | null;
+  capabilities_json: Record<string, unknown>;
+  created_at: string;
+  revoked_at: string | null;
+  token?: string;
+}
+
+export interface WebsiteItem extends InfraAsset {
+  uptime_24h_percent: number | null;
+  avg_response_time_ms_24h: number | null;
+  checks_24h_count: number;
+  analytics_available: boolean;
+  analytics_note: string;
+  latest_check: {
+    checked_at: string;
+    is_up: boolean;
+    status_code: number | null;
+    response_time_ms: number | null;
+    tls_expiry_at: string | null;
+    tls_days_remaining: number | null;
+    error_message: string | null;
+  } | null;
+}
+
+export interface InfraMetricPoint {
+  id: string;
+  asset_id: string;
+  metric_name: string;
+  metric_value: number;
+  unit: string;
+  labels: Record<string, unknown>;
+  recorded_at: string;
+}
+
+export interface DockerContainerItem {
+  asset_id: string;
+  container_id: string;
+  container_name: string;
+  image: string;
+  state: string;
+  health_status: string;
+  cpu_percent: number | null;
+  memory_mb: number | null;
+  memory_limit_mb: number | null;
+  restart_count: number;
+  uptime_seconds: number | null;
+  recorded_at: string;
+}
+
+export interface InfraIncident {
+  id: string;
+  asset_id: string;
+  incident_type: string;
+  severity: string;
+  title: string;
+  summary: string;
+  status: "open" | "resolved";
+  opened_at: string;
+  resolved_at: string | null;
+  metadata_json: Record<string, unknown>;
+}

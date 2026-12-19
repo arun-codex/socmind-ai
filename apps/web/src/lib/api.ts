@@ -587,4 +587,62 @@ export const api = {
       body: JSON.stringify(body),
     }),
   deleteSavedFilter: (id: string) => request<void>(`/saved-filters/${id}`, { method: "DELETE" }),
+
+  // Phase 4.0+: Unified Live Infrastructure Monitoring
+  getInfraOverview: (data_mode: DataMode = "live") =>
+    request<import("./types").InfraOverview>(`/infra/overview?data_mode=${data_mode}`),
+  listInfraAssets: (params?: { asset_type?: import("./types").InfraAssetType; data_mode?: DataMode }) => {
+    const qs = new URLSearchParams();
+    if (params?.asset_type) qs.set("asset_type", params.asset_type);
+    if (params?.data_mode) qs.set("data_mode", params.data_mode);
+    return request<{ items: import("./types").InfraAsset[]; total: number }>(`/infra/assets?${qs.toString()}`);
+  },
+  createInfraAsset: (body: {
+    name: string;
+    asset_type: import("./types").InfraAssetType;
+    target: string;
+    environment?: "production" | "staging" | "personal" | "demo";
+    data_mode?: DataMode;
+    check_interval_seconds?: number;
+  }) => request<import("./types").InfraAsset>("/infra/assets", { method: "POST", body: JSON.stringify(body) }),
+  deleteInfraAsset: (id: string) =>
+    request<{ deleted: boolean; id: string }>(`/infra/assets/${id}`, { method: "DELETE" }),
+  listInfraCollectors: () =>
+    request<{ items: import("./types").InfraCollector[]; total: number }>("/infra/collectors"),
+  createInfraCollector: (body: {
+    name: string;
+    collector_type: import("./types").InfraCollector["collector_type"];
+    asset_id?: string | null;
+  }) => request<import("./types").InfraCollector>("/infra/collectors", { method: "POST", body: JSON.stringify(body) }),
+  revokeInfraCollector: (id: string) =>
+    request<import("./types").InfraCollector>(`/infra/collectors/${id}/revoke`, { method: "POST" }),
+  listInfraWebsites: (data_mode: DataMode = "live") =>
+    request<{ items: import("./types").WebsiteItem[]; total: number }>(`/infra/websites?data_mode=${data_mode}`),
+  runWebsiteCheck: (assetId: string) =>
+    request<{
+      asset_id: string;
+      url: string;
+      checked_at: string;
+      is_up: boolean;
+      status_code: number | null;
+      response_time_ms: number | null;
+      tls_days_remaining: number | null;
+      error_message: string | null;
+    }>(`/infra/websites/${assetId}/check`, { method: "POST" }),
+  queryInfraMetrics: (params: { asset_id?: string; metric_name?: string; hours?: number; data_mode?: DataMode }) => {
+    const qs = new URLSearchParams();
+    if (params.asset_id) qs.set("asset_id", params.asset_id);
+    if (params.metric_name) qs.set("metric_name", params.metric_name);
+    if (params.hours) qs.set("hours", String(params.hours));
+    if (params.data_mode) qs.set("data_mode", params.data_mode);
+    return request<{ items: import("./types").InfraMetricPoint[]; total: number }>(`/infra/metrics?${qs.toString()}`);
+  },
+  listDockerContainers: (asset_id?: string) => {
+    const qs = asset_id ? `?asset_id=${encodeURIComponent(asset_id)}` : "";
+    return request<{ items: import("./types").DockerContainerItem[]; total: number }>(`/infra/docker/containers${qs}`);
+  },
+  listInfraIncidents: (status?: "open" | "resolved") => {
+    const qs = status ? `?status=${status}` : "";
+    return request<{ items: import("./types").InfraIncident[]; total: number }>(`/infra/incidents${qs}`);
+  },
 };

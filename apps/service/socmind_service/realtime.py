@@ -27,6 +27,7 @@ class SSEBroker:
     def __init__(self) -> None:
         self._event_subs: set[asyncio.Queue[str]] = set()
         self._alert_subs: set[asyncio.Queue[str]] = set()
+        self._infra_subs: set[asyncio.Queue[str]] = set()
 
     def subscribe_events(self) -> asyncio.Queue[str]:
         q: asyncio.Queue[str] = asyncio.Queue(maxsize=200)
@@ -44,6 +45,14 @@ class SSEBroker:
     def unsubscribe_alerts(self, q: asyncio.Queue[str]) -> None:
         self._alert_subs.discard(q)
 
+    def subscribe_infra(self) -> asyncio.Queue[str]:
+        q: asyncio.Queue[str] = asyncio.Queue(maxsize=200)
+        self._infra_subs.add(q)
+        return q
+
+    def unsubscribe_infra(self, q: asyncio.Queue[str]) -> None:
+        self._infra_subs.discard(q)
+
     def publish_event(self, payload: dict[str, Any]) -> None:
         msg = json.dumps(payload, default=str)
         for q in list(self._event_subs):
@@ -60,6 +69,19 @@ class SSEBroker:
     def publish_alert(self, payload: dict[str, Any]) -> None:
         msg = json.dumps(payload, default=str)
         for q in list(self._alert_subs):
+            if q.full():
+                try:
+                    q.get_nowait()
+                except asyncio.QueueEmpty:
+                    pass
+            try:
+                q.put_nowait(msg)
+            except asyncio.QueueFull:
+                pass
+
+    def publish_infra(self, payload: dict[str, Any]) -> None:
+        msg = json.dumps(payload, default=str)
+        for q in list(self._infra_subs):
             if q.full():
                 try:
                     q.get_nowait()

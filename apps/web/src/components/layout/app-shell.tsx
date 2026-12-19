@@ -7,6 +7,7 @@ import {
   Activity,
   Bell,
   Bot,
+  Box,
   CircleHelp,
   Command,
   FileSpreadsheet,
@@ -14,8 +15,10 @@ import {
   FlaskConical,
   FolderKanban,
   Gauge,
+  GitBranch,
   Globe2,
   HeartPulse,
+  Laptop,
   LayoutDashboard,
   LogOut,
   Logs,
@@ -23,6 +26,7 @@ import {
   Moon,
   PanelLeft,
   Play,
+  Plug,
   Radio,
   ScanLine,
   Search,
@@ -34,6 +38,7 @@ import {
   Sun,
   Upload,
   User as UserIcon,
+  Wifi,
   WifiOff,
 } from "lucide-react";
 import { api } from "@/lib/api";
@@ -194,48 +199,55 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   const sections = [
     {
-      title: "Overview",
+      title: "Command Center",
       items: [
-        { href: "/", label: "Dashboard", icon: LayoutDashboard },
+        { href: "/", label: "Overview", icon: LayoutDashboard },
         { href: "/monitoring", label: "Live Monitoring", icon: Radio },
-        { href: "/threat-map", label: "Threat Map", icon: Globe2 },
+        { href: "/alerts", label: "Security Alerts", icon: ShieldAlert, count: openAlerts.length },
+        { href: "/investigation", label: "Investigations", icon: Activity },
       ],
     },
     {
-      title: "Security Operations",
+      title: "Infrastructure",
       items: [
-        { href: "/investigation", label: "Investigation", icon: Activity },
-        { href: "/alerts", label: "Alerts", icon: ShieldAlert, count: openAlerts.length },
-        { href: "/incidents", label: "Incidents", icon: FolderKanban },
-        { href: "/events", label: "Event Explorer", icon: Logs },
-        { href: "/sources", label: "Log Sources", icon: Server },
+        { href: "/infrastructure/websites", label: "Websites", icon: Globe2 },
+        { href: "/infrastructure/servers", label: "Cloud Servers", icon: Server },
+        { href: "/infrastructure/networks", label: "Wi-Fi & Networks", icon: Wifi },
+        { href: "/infrastructure/endpoints", label: "Endpoints", icon: Laptop },
+        { href: "/infrastructure/docker", label: "Docker Containers", icon: Box },
+        { href: "/infrastructure/github", label: "GitHub Repositories", icon: GitBranch },
       ],
     },
     {
       title: "Intelligence",
       items: [
+        { href: "/threat-map", label: "Threat Intelligence", icon: ScanLine },
         { href: "/copilot", label: "AI Copilot", icon: Bot },
-        { href: "/rules", label: "Detection Rules", icon: ScanLine },
-        { href: "/ml", label: "ML Evaluation", icon: FlaskConical },
-        { href: "/benchmarks", label: "Benchmarks", icon: Gauge },
+        { href: "/ml", label: "Analytics", icon: Gauge },
+        { href: "/reports", label: "Reports", icon: FileText },
       ],
     },
     {
-      title: "Management",
+      title: "System",
       items: [
-        { href: "/demo", label: "Demo Simulator", icon: Play },
-        { href: "/imports", label: "Imports", icon: FileSpreadsheet },
-        { href: "/reports", label: "Reports", icon: FileText },
-        { href: "/notifications", label: "Notifications", icon: Bell, count: unreadNotifs || undefined },
+        { href: "/infrastructure/integrations", label: "Integrations", icon: Plug },
         ...(session.user.role === "admin"
           ? [
-              { href: "/admin", label: "Administration", icon: ShieldCheck },
               { href: "/admin/users", label: "User Management", icon: UserIcon },
               { href: "/admin/audit-logs", label: "Auth Audit Logs", icon: Logs },
+              { href: "/admin", label: "Administration", icon: ShieldCheck },
             ]
           : []),
         { href: "/settings/security", label: "Security", icon: ShieldCheck },
         { href: "/settings", label: "Settings", icon: Settings },
+        { href: "/notifications", label: "Notifications", icon: Bell, count: unreadNotifs || undefined },
+        { href: "/demo", label: "Demo Simulator", icon: Play },
+        { href: "/imports", label: "Imports", icon: FileSpreadsheet },
+        { href: "/incidents", label: "Incidents", icon: FolderKanban },
+        { href: "/events", label: "Event Explorer", icon: Logs },
+        { href: "/sources", label: "Log Sources", icon: Server },
+        { href: "/rules", label: "Detection Rules", icon: ScanLine },
+        { href: "/benchmarks", label: "Benchmarks", icon: FlaskConical },
       ],
     },
   ];

@@ -1,0 +1,24 @@
+[Unit]
+Description=SOCMind AI 4.0 Lightweight Infrastructure Collector
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=socmind-collector
+Group=socmind-collector
+# Uncomment ONLY if Docker monitoring is enabled on this host:
+# SupplementaryGroups=docker
+EnvironmentFile=/etc/socmind-collector/collector.env
+ExecStart=/usr/bin/python3 /opt/socmind-collector/socmind_collector.py
+Restart=always
+RestartSec=10
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/socmind-collector
+StateDirectory=socmind-collector
+
+[Install]
+WantedBy=multi-user.target

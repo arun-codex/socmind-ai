@@ -636,3 +636,165 @@ class SavedFilter(Base):
     name: Mapped[str] = mapped_column(String(80), nullable=False)
     filter_json: Mapped[dict] = mapped_column(JSONBType(), nullable=False, default=dict)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+
+
+# ---------------------------------------------------------------------------
+# Phase 4.0+: Unified Live Infrastructure Telemetry (strictly separate from
+# authentication security events and verified-demo Gemini fixtures)
+# ---------------------------------------------------------------------------
+
+
+class InfraAsset(Base):
+    __tablename__ = "infra_assets"
+
+    id: Mapped[uuid.UUID] = mapped_column(GUID(), primary_key=True, default=uuid.uuid4)
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    asset_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    target: Mapped[str] = mapped_column(String(300), nullable=False)
+    environment: Mapped[str] = mapped_column(String(32), nullable=False, default="production")
+    data_mode: Mapped[str] = mapped_column(String(16), nullable=False, default="live")
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    check_interval_seconds: Mapped[int] = mapped_column(Integer, nullable=False, default=60)
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="unknown")
+    last_seen_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    metadata_json: Mapped[dict] = mapped_column(JSONBType(), nullable=False, default=dict)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow, onupdate=utcnow)
+
+    __table_args__ = (
+        CheckConstraint(
+            "asset_type IN ('website','vm','docker_host','router','endpoint','github_repo')",
+            name="ck_infra_assets_type",
+        ),
+        CheckConstraint(
+            "status IN ('online','degraded','offline','unknown')",
+            name="ck_infra_assets_status",
+        ),
+        CheckConstraint("data_mode IN ('live','demo')", name="ck_infra_assets_data_mode"),
+        Index("idx_infra_assets_type_mode", "asset_type", "data_mode"),
+    )
+
+
+class InfraCollector(Base):
+    __tablename__ = "infra_collectors"
+
+    id: Mapped[uuid.UUID] = mapped_column(GUID(), primary_key=True, default=uuid.uuid4)
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    collector_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    asset_id: Mapped[uuid.UUID | None] = mapped_column(
+        GUID(), ForeignKey("infra_assets.id", ondelete="SET NULL"), nullable=True
+    )
+    token_hash: Mapped[bytes] = mapped_column(LargeBinary, unique=True, nullable=False)
+    token_prefix: Mapped[str] = mapped_column(String(16), nullable=False)
+    version: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    last_heartbeat_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    last_ip: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    capabilities_json: Mapped[dict] = mapped_column(JSONBType(), nullable=False, default=dict)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+    revoked_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+
+    __table_args__ = (
+        CheckConstraint(
+            "collector_type IN ('vm','docker','website_probe','network','endpoint','github')",
+            name="ck_infra_collectors_type",
+        ),
+        Index("idx_infra_collectors_active_hb", "active", "last_heartbeat_at"),
+    )
+
+
+class InfraMetric(Base):
+    __tablename__ = "infra_metrics"
+
+    id: Mapped[uuid.UUID] = mapped_column(GUID(), primary_key=True, default=uuid.uuid4)
+    asset_id: Mapped[uuid.UUID] = mapped_column(
+        GUID(), ForeignKey("infra_assets.id", ondelete="CASCADE"), nullable=False
+    )
+    collector_id: Mapped[uuid.UUID | None] = mapped_column(
+        GUID(), ForeignKey("infra_collectors.id", ondelete="SET NULL"), nullable=True
+    )
+    metric_name: Mapped[str] = mapped_column(String(64), nullable=False)
+    metric_value: Mapped[float] = mapped_column(Float, nullable=False)
+    unit: Mapped[str] = mapped_column(String(24), nullable=False, default="")
+    labels_json: Mapped[dict] = mapped_column(JSONBType(), nullable=False, default=dict)
+    recorded_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
+    ingested_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+    idempotency_key: Mapped[str] = mapped_column(String(128), unique=True, nullable=False)
+    data_mode: Mapped[str] = mapped_column(String(16), nullable=False, default="live")
+
+    __table_args__ = (
+        CheckConstraint("data_mode IN ('live','demo')", name="ck_infra_metrics_data_mode"),
+        Index("idx_infra_metrics_asset_name_time", "asset_id", "metric_name", "recorded_at"),
+        Index("idx_infra_metrics_mode_time", "data_mode", "recorded_at"),
+    )
+
+
+class WebsiteCheck(Base):
+    __tablename__ = "website_checks"
+
+    id: Mapped[uuid.UUID] = mapped_column(GUID(), primary_key=True, default=uuid.uuid4)
+    asset_id: Mapped[uuid.UUID] = mapped_column(
+        GUID(), ForeignKey("infra_assets.id", ondelete="CASCADE"), nullable=False
+    )
+    checked_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+    url: Mapped[str] = mapped_column(String(300), nullable=False)
+    is_up: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    status_code: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    response_time_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    tls_expiry_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    tls_days_remaining: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    error_message: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    idempotency_key: Mapped[str] = mapped_column(String(128), unique=True, nullable=False)
+
+    __table_args__ = (Index("idx_website_checks_asset_time", "asset_id", "checked_at"),)
+
+
+class DockerContainerSnapshot(Base):
+    __tablename__ = "docker_container_snapshots"
+
+    id: Mapped[uuid.UUID] = mapped_column(GUID(), primary_key=True, default=uuid.uuid4)
+    asset_id: Mapped[uuid.UUID] = mapped_column(
+        GUID(), ForeignKey("infra_assets.id", ondelete="CASCADE"), nullable=False
+    )
+    collector_id: Mapped[uuid.UUID | None] = mapped_column(
+        GUID(), ForeignKey("infra_collectors.id", ondelete="SET NULL"), nullable=True
+    )
+    container_id: Mapped[str] = mapped_column(String(80), nullable=False)
+    container_name: Mapped[str] = mapped_column(String(160), nullable=False)
+    image: Mapped[str] = mapped_column(String(200), nullable=False, default="")
+    state: Mapped[str] = mapped_column(String(32), nullable=False)
+    health_status: Mapped[str] = mapped_column(String(32), nullable=False, default="none")
+    cpu_percent: Mapped[float | None] = mapped_column(Float, nullable=True)
+    memory_mb: Mapped[float | None] = mapped_column(Float, nullable=True)
+    memory_limit_mb: Mapped[float | None] = mapped_column(Float, nullable=True)
+    restart_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    uptime_seconds: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    recorded_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
+    idempotency_key: Mapped[str] = mapped_column(String(128), unique=True, nullable=False)
+
+    __table_args__ = (
+        Index("idx_docker_snap_asset_name_time", "asset_id", "container_name", "recorded_at"),
+    )
+
+
+class InfraIncident(Base):
+    __tablename__ = "infra_incidents"
+
+    id: Mapped[uuid.UUID] = mapped_column(GUID(), primary_key=True, default=uuid.uuid4)
+    asset_id: Mapped[uuid.UUID] = mapped_column(
+        GUID(), ForeignKey("infra_assets.id", ondelete="CASCADE"), nullable=False
+    )
+    incident_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    severity: Mapped[str] = mapped_column(String(24), nullable=False, default="medium")
+    title: Mapped[str] = mapped_column(String(180), nullable=False)
+    summary: Mapped[str] = mapped_column(String(500), nullable=False)
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="open")
+    opened_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+    resolved_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    metadata_json: Mapped[dict] = mapped_column(JSONBType(), nullable=False, default=dict)
+
+    __table_args__ = (
+        CheckConstraint("status IN ('open','resolved')", name="ck_infra_incidents_status"),
+        CheckConstraint("severity IN ('low','medium','high','critical')", name="ck_infra_incidents_severity"),
+        Index("idx_infra_incidents_asset_status", "asset_id", "status"),
+    )
