@@ -1,0 +1,17 @@
+[Unit]
+Description=SOCMind Kali local health and sanitized system log collection
+Wants=socmind-siem-59-api.service
+After=socmind-siem-59-api.service
+StartLimitIntervalSec=0
+[Service]
+Type=simple
+WorkingDirectory=/mnt/Projects/SOCMind-Ai-5-9
+EnvironmentFile=%h/.config/socmind-siem-59/kali.env
+UMask=0077
+ExecStart=%h/.local/share/socmind-siem-59/venv/bin/python collector/kali_host_monitor.py --origin http://127.0.0.1:18159 --asset-id ${SOCMIND_KALI_ASSET_ID} --token-file %h/.config/socmind-siem-59/kali-token --state %h/.local/state/socmind-kali-host
+Restart=always
+RestartPreventExitStatus=77
+RestartSec=30s
+NoNewPrivileges=true
+[Install]
+WantedBy=default.target

@@ -840,6 +840,34 @@ def ingest_website_check(
 # ---------------------------------------------------------------------------
 
 
+@router_infra.get("/host-health")
+def host_health(
+    data_mode: DataMode = Query(default="live"),
+    ctx: AuthContext = Depends(require_staff),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Latest per-host samples, not a blend of different machines."""
+    _check_infra_mode(ctx, data_mode)
+    hosts = db.scalars(select(InfraAsset).where(
+        InfraAsset.asset_type == "vm", InfraAsset.data_mode == data_mode
+    ).order_by(InfraAsset.name)).all()
+    names = ("cpu_percent", "memory_percent", "disk_percent", "load_1m", "uptime_seconds")
+    items = []
+    for host in hosts:
+        values = {}
+        for name in names:
+            metric = db.scalar(select(InfraMetric).where(
+                InfraMetric.asset_id == host.id, InfraMetric.data_mode == data_mode,
+                InfraMetric.metric_name == name,
+            ).order_by(InfraMetric.recorded_at.desc(), InfraMetric.id.desc()).limit(1))
+            if metric is not None:
+                values[name] = {"value": metric.metric_value, "recorded_at": metric.recorded_at.isoformat()}
+        items.append({"id": str(host.id), "name": host.name, "status": host.status,
+                      "last_seen_at": host.last_seen_at.isoformat() if host.last_seen_at else None,
+                      "metrics": values})
+    return {"items": items}
+
+
 @router_infra.get("/metrics")
 def query_metrics(
     asset_id: uuid.UUID | None = Query(default=None),

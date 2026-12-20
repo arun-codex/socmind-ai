@@ -641,6 +641,11 @@ export const api = {
       tls_days_remaining: number | null;
       error_message: string | null;
     }>(`/infra/websites/${assetId}/check`, { method: "POST" }),
+  listHostHealth: (data_mode: DataMode = "live") => request<{
+    items: Array<{id: string; name: string; status: string; last_seen_at: string | null;
+      metrics: Record<string, {value: number; recorded_at: string}>}>
+  }>("/infra/host-health?data_mode=" + data_mode),
+
   queryInfraMetrics: (params: { asset_id?: string; metric_name?: string; hours?: number; data_mode?: DataMode }) => {
     const qs = new URLSearchParams();
     if (params.asset_id) qs.set("asset_id", params.asset_id);

@@ -33,7 +33,6 @@ import type {
   DockerContainerItem,
   ImportJob,
   Incident,
-  InfraMetricPoint,
   InfraOverview,
   OverviewMetrics,
   SeverityLevel,
@@ -74,7 +73,8 @@ export default function OverviewPage() {
   const [websites, setWebsites] = useState<WebsiteItem[]>([]);
   const [dockerContainers, setDockerContainers] = useState<DockerContainerItem[]>([]);
   const [netDevices, setNetDevices] = useState<Array<{ id: string; ip_address: string | null; mac_address: string; hostname: string | null; status: string; is_known: boolean }>>([]);
-  const [infraMetrics, setInfraMetrics] = useState<InfraMetricPoint[]>([]);
+  const [hostHealth, setHostHealth] = useState<Awaited<ReturnType<typeof api.listHostHealth>>["items"]>([]);
+  const [hostLogs, setHostLogs] = useState<Awaited<ReturnType<typeof api.listEndpointEvents>>["items"]>([]);
   const [infraTimeline, setInfraTimeline] = useState<Array<{ id: string; kind: string; severity: string; title: string; summary: string; asset_name: string; timestamp: string }>>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -97,7 +97,7 @@ export default function OverviewPage() {
     setError(null);
     try {
       const scopeImport = dataMode === "demo" ? selectedImportId || undefined : undefined;
-      const [impRes, ovRes, alRes, incRes, usrRes, tmRes, infRes, webRes, docRes, netRes, metRes, tlRes] = await Promise.all([
+      const [impRes, ovRes, alRes, incRes, usrRes, tmRes, infRes, webRes, docRes, netRes, metRes, tlRes, logRes] = await Promise.all([
         api.listImports(50),
         api.getOverview({ import_id: scopeImport, data_mode: dataMode }),
         api.listAlerts({ import_id: scopeImport, data_mode: dataMode, limit: 25 }),
@@ -108,8 +108,9 @@ export default function OverviewPage() {
         api.listInfraWebsites(dataMode).catch(() => null),
         api.listDockerContainers(undefined, dataMode).catch(() => null),
         api.listNetworkDevices(undefined, dataMode, { exclude_virtual: true }).catch(() => null),
-        api.queryInfraMetrics({ hours: 6, data_mode: dataMode }).catch(() => null),
+        api.listHostHealth(dataMode).catch(() => null),
         api.getInfraTimeline(dataMode, 12).catch(() => null),
+        api.listEndpointEvents(undefined, dataMode).catch(() => null),
       ]);
       if (reqId !== reqIdRef.current) return; // ignore stale response from prior mode/filter
       setImports(impRes.items);
@@ -122,7 +123,8 @@ export default function OverviewPage() {
       setWebsites(webRes?.items || []);
       setDockerContainers(docRes?.items || []);
       setNetDevices(netRes?.items || []);
-      setInfraMetrics(metRes?.items || []);
+      setHostHealth(metRes?.items || []);
+      setHostLogs(logRes?.items || []);
       setInfraTimeline(tlRes?.items || []);
       setLastRefreshedAt(new Date());
     } catch (err) {
@@ -386,31 +388,31 @@ export default function OverviewPage() {
             <Link href="/infrastructure/servers" className="text-[11px] text-primary hover:underline">Details →</Link>
           </CardHeader>
           <div className="p-3 space-y-2 text-xs flex-1">
-            {(() => {
-              const latest: Record<string, number> = {};
-              for (const m of infraMetrics) {
-                if (latest[m.metric_name] === undefined) latest[m.metric_name] = m.metric_value;
-              }
-              const entries = [
-                ["CPU", latest.cpu_percent, "%"],
-                ["RAM", latest.memory_percent, "%"],
-                ["Disk", latest.disk_percent, "%"],
-                ["Load 1m", latest.load_1m, ""],
-              ].filter(([, v]) => v !== undefined);
-              if (entries.length === 0) {
-                return <p className="text-muted">No host telemetry yet in {dataMode} mode. <Link href="/infrastructure/integrations" className="text-primary underline">Enroll collector</Link>.</p>;
-              }
-              return (
-                <div className="grid grid-cols-2 gap-2">
-                  {entries.map(([label, val, unit]) => (
-                    <div key={String(label)} className="rounded-lg border border-border px-2.5 py-2">
-                      <div className="text-[10px] text-muted">{label}</div>
-                      <div className="text-sm font-semibold tabular-nums text-ink">{Number(val).toFixed(1)}{unit}</div>
-                    </div>
-                  ))}
+            {hostHealth.length === 0 ? (
+              <p className="text-muted">No host telemetry yet in {dataMode} mode. <Link href="/infrastructure/integrations" className="text-primary underline">Enroll collector</Link>.</p>
+            ) : hostHealth.slice(0, 4).map(host => {
+              const readings = Object.values(host.metrics);
+              const latestAt = Math.max(0, ...readings.map(m => Date.parse(m.recorded_at)));
+              const stale = !latestAt || Date.now() - latestAt > 5 * 60 * 1000;
+              const logs = hostLogs.filter(e => e.asset_id === host.id).slice(0, 2);
+              return <div key={host.id} className="rounded-lg border border-border p-2.5 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-1">
+                  <span className="font-medium text-ink">{host.name}</span>
+                  <span className={stale ? "text-amber-500" : "text-emerald-500"}>{stale ? "Stale / no samples" : "Fresh"}</span>
                 </div>
-              );
-            })()}
+                <div className="grid grid-cols-2 gap-2">
+                  {[["CPU", "cpu_percent", "%"], ["RAM", "memory_percent", "%"], ["Disk", "disk_percent", "%"], ["Load 1m", "load_1m", ""]].map(([label, key, unit]) => {
+                    const m = host.metrics[key];
+                    return <div key={key} className="rounded-md bg-bg/60 p-1.5">
+                      <div className="text-[10px] text-muted">{label}</div>
+                      <div className="text-sm font-semibold tabular-nums text-ink">{m ? m.value.toFixed(1) + unit : "—"}</div>
+                    </div>;
+                  })}
+                </div>
+                {logs.map(e => <div key={e.id} className="text-[11px] text-muted break-words">{e.summary} · {new Date(e.recorded_at).toLocaleTimeString()}</div>)}
+                <Link href="/infrastructure/endpoints" className="text-[11px] text-primary hover:underline">Host logs →</Link>
+              </div>;
+            })}
           </div>
         </Card>
 

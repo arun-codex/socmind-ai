@@ -54,9 +54,9 @@ export default function CloudServersPage() {
     void load();
   }, [load]);
 
-  const stream = useInfraStream(() => {
-    void load();
-  });
+  const stream = useInfraStream(event => {
+    if (event.type === "metrics_ingested") void load();
+  }, dataMode === "live");
 
   const isStale = (iso: string | null) => !iso || Date.now() - new Date(iso).getTime() > 5 * 60 * 1000;
 
@@ -65,7 +65,7 @@ export default function CloudServersPage() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-bold tracking-tight flex items-center gap-2">
-            <Server className="h-5 w-5 text-primary" /> Cloud Servers
+            <Server className="h-5 w-5 text-primary" /> Servers & Workstations
           </h1>
           <p className="text-sm text-muted">
             Live CPU, RAM, and disk metrics ({dataMode} mode) · SSE:{" "}
@@ -102,8 +102,8 @@ export default function CloudServersPage() {
       {!loading && servers.length === 0 ? (
         <EmptyState
           icon={<Server className="h-6 w-6" />}
-          title="No cloud servers registered"
-          description="Register your Azure VM via Live → Search → Integrations and start collector/socmind_collector.py with a per-collector token to stream real telemetry."
+          title="No hosts registered"
+          description="Register your cloud VM or Kali workstation via Live → Search → Integrations and start collector/socmind_collector.py with a per-collector token to stream real telemetry."
         />
       ) : (
         <div className="space-y-4">
