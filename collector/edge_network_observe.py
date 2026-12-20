@@ -2,16 +2,17 @@
 """Read-only per-interface diagnostic. No API calls, no active discovery."""
 import argparse
 import json
+import os
 import re
 import subprocess
 import time
 from pathlib import Path
 
 
-def command(*args):
+def command(*args, allowed=(0,)):
     try:
-        r = subprocess.run(args, capture_output=True, text=True, timeout=6)
-        return r.stdout if r.returncode == 0 else ""
+        r = subprocess.run(args, capture_output=True, text=True, timeout=6, env={**os.environ,"LC_ALL":"C"})
+        return r.stdout if r.returncode in allowed else ""
     except (OSError, subprocess.SubprocessError):
         return ""
 
@@ -73,7 +74,7 @@ def snapshot(interface, seconds=2):
     route = command("ip","-j","route","show","default","dev",interface)
     gateways = json.loads(route) if route else []
     gw = next((r["gateway"] for r in gateways if "gateway" in r),None)
-    ping = command("ping","-I",interface,"-c","3","-W","1",gw) if gw else ""
+    ping = command("ping","-I",interface,"-c","3","-W","1",gw,allowed=(0,1)) if gw else ""
     rtt = re.search(r"= [\d.]+/([\d.]+)/[\d.]+/[\d.]+ ms",ping)
     loss = re.search(r"([\d.]+)% packet loss",ping)
     return {"scope":"local_interface_only","interface":interface,

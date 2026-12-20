@@ -13,6 +13,7 @@ import socket
 import sqlite3
 import stat
 import time
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -20,6 +21,7 @@ from uuid import UUID
 
 import httpx
 from router_syslog import PerSourceRateLimiter, parse_syslog_datagram
+from edge_syslog_diagnostics import BurstLimiter, Diagnostics, classify, invalid_reason
 
 
 def utcnow():
@@ -49,7 +51,7 @@ class Queue:
             raise ValueError("Invalid local fingerprint key")
         if not db.exists():
             os.close(os.open(db, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
-        self.db = sqlite3.connect(db)
+        self.db = sqlite3.connect(db, timeout=5)
         self.db.executescript("""
             CREATE TABLE IF NOT EXISTS pending(id INTEGER PRIMARY KEY, k TEXT UNIQUE, event TEXT);
             CREATE TABLE IF NOT EXISTS seen(id INTEGER PRIMARY KEY, k TEXT UNIQUE);
@@ -59,7 +61,8 @@ class Queue:
         with self.db:
             if not self.db.execute("INSERT OR IGNORE INTO seen(k) VALUES (?)", (event["event_key"],)).rowcount:
                 return False, 0
-            self.db.execute("INSERT INTO pending(k,event) VALUES (?,?)", (event["event_key"], json.dumps(event)))
+            if not self.db.execute("INSERT OR IGNORE INTO pending(k,event) VALUES (?,?)", (event["event_key"], json.dumps(event))).rowcount:
+                return False, 0
             dropped = self.db.execute("DELETE FROM pending WHERE id NOT IN (SELECT id FROM pending ORDER BY id DESC LIMIT ?)", (self.limit,)).rowcount
             self.db.execute("DELETE FROM seen WHERE id NOT IN (SELECT id FROM seen ORDER BY id DESC LIMIT ?)", (self.limit * 4,))
         return True, dropped
@@ -71,6 +74,10 @@ class Queue:
         with self.db:
             self.db.executemany("DELETE FROM pending WHERE id=?", [(i,) for i in ids])
 
+    def ack_keys(self, keys):
+        with self.db:
+            self.db.executemany("DELETE FROM pending WHERE k=?", [(k,) for k in keys])
+
     def count(self):
         return self.db.execute("SELECT count(*) FROM pending").fetchone()[0]
 
@@ -80,13 +87,15 @@ class Queue:
 
 def safe_event(raw, source, key, *, received_at=None):
     now = received_at or datetime.now(timezone.utc)
+    if invalid_reason(raw):
+        return None
     parsed = parse_syslog_datagram(raw, source, received_at=now)
     if not parsed:
         return None
     # Do not persist arbitrary text, IPs, MACs, credentials or vendor tokens.
     # HMAC is local-keyed, so this is not a cross-collector deduplication key.
     fingerprint = hmac.digest(key, (now.strftime("%Y-%m-%dT%H:%M") + "|" + parsed["event_key"]).encode(), "sha256").hex()[:48]
-    category = parsed["category"]
+    category = classify(raw, parsed["category"])
     return {"timestamp": now.isoformat(), "severity": parsed["severity"], "category": category,
             "summary": "LAN router Syslog: " + category + " (message content withheld)",
             "event_key": fingerprint}
@@ -112,22 +121,52 @@ def flush(queue, client, url, asset, token):
     if r.status_code not in (200, 201):
         print(json.dumps({"event": "upload_blocked", "status": r.status_code, "pending": queue.count()}), flush=True)
         return False
-    queue.ack([i for i,_ in rows])
+    queue.ack_keys([ev["event_key"] for _,ev in rows])
     return True
 
 
-def receive(sock, queue, allowed, limiter):
+def receive_detailed(sock, queue, allowed, limiter):
     try:
         raw, addr = sock.recvfrom(8193)
     except socket.timeout:
-        return "idle", 0
-    if addr[0] not in allowed or len(raw) > 8192 or not limiter.allow(addr[0]):
-        return "rejected", 0
+        return "idle", 0, None
+    if addr[0] not in allowed:
+        return "reject_source", 0, None
+    if len(raw) > 8192:
+        return "reject_oversize", 0, None
+    if not limiter.allow(addr[0]):
+        return "reject_rate_limit", 0, None
+    reason = invalid_reason(raw)
+    if reason:
+        return "reject_" + reason, 0, None
     event = safe_event(raw, addr[0], queue.key)
     if event is None:
-        return "rejected", 0
+        return "reject_parse", 0, None
     accepted, dropped = queue.put(event)
-    return ("accepted" if accepted else "duplicate"), dropped
+    return ("accepted" if accepted else "duplicate"), dropped, event["category"]
+
+
+def receive(sock, queue, allowed, limiter):
+    """Compatibility wrapper for previous consumers."""
+    reason, dropped, _ = receive_detailed(sock, queue, allowed, limiter)
+    return ("rejected" if reason.startswith("reject_") else reason), dropped
+
+
+def upload_worker(directory, stop, url, asset, token):
+    # A separate connection avoids blocking UDP receipt on network retries.
+    q = Queue(directory)
+    delay = 2
+    try:
+        with httpx.Client(verify=True, trust_env=False, follow_redirects=False) as client:
+            while not stop.is_set():
+                try:
+                    ok = flush(q, client, url, asset, token)
+                except sqlite3.Error:
+                    ok = False
+                delay = 2 if ok else min(300, delay * 2)
+                stop.wait(delay)
+    finally:
+        q.close()
 
 
 def main():
@@ -135,7 +174,8 @@ def main():
     p.add_argument("mode", choices=["observe", "upload", "status"])
     args = p.parse_args()
     os.umask(0o077)
-    q = Queue(Path.home() / ".local/state/socmind-secure-edge")
+    directory = Path.home() / ".local/state/socmind-secure-edge"
+    q = Queue(directory)
     if args.mode == "status":
         print(json.dumps({"pending": q.count()}))
         q.close()
@@ -154,34 +194,39 @@ def main():
     lan = ipaddress.IPv4Network("192.168.1.0/24")
     if any(ipaddress.IPv4Address(v) not in lan or v in ("192.168.1.0","192.168.1.255") for v in (bind,router)) or bind == router:
         raise SystemExit("Expected distinct LAN addresses, not public or wildcard binds")
-    stop = False
+    stop = threading.Event()
     def shutdown(*_):
-        nonlocal stop
-        stop = True
+        stop.set()
     signal.signal(signal.SIGINT, shutdown)
     signal.signal(signal.SIGTERM, shutdown)
-    counts = {k: 0 for k in ("accepted","duplicate","rejected","dropped")}
-    limiter = PerSourceRateLimiter(20)
-    delay, next_try, report = 2, 0.0, 0.0
+    diagnostics = Diagnostics()
+    limiter = BurstLimiter(rate=50, burst=200)
+    report = 0.0
+    worker = None
     try:
-        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock, httpx.Client(verify=True, trust_env=False, follow_redirects=False) as client:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 512 * 1024)
             sock.bind((bind, 5514))
             sock.settimeout(0.5)
             print(json.dumps({"event":"listening","mode":args.mode,"bind":bind,"port":5514}), flush=True)
-            while not stop:
-                result, dropped = receive(sock, q, {router}, limiter)
-                if result != "idle":
-                    counts[result] += 1
-                counts["dropped"] += dropped
+            if args.mode == "upload":
+                worker = threading.Thread(target=upload_worker, args=(directory, stop, url, asset, token), daemon=True)
+                worker.start()
+            while not stop.is_set():
+                try:
+                    result, dropped, category = receive_detailed(sock, q, {router}, limiter)
+                except sqlite3.Error:
+                    result, dropped, category = "reject_storage", 0, None
+                diagnostics.record(result, dropped, category)
                 now = time.monotonic()
-                if args.mode == "upload" and now >= next_try:
-                    ok = flush(q, client, url, asset, token)
-                    delay = 2 if ok else min(300, delay * 2)
-                    next_try = now + delay
                 if now >= report:
-                    print(json.dumps({"event":"stats",**counts,"pending":q.count()}), flush=True)
+                    print(json.dumps({"event":"stats",**diagnostics.report(),"pending":q.count()}), flush=True)
                     report = now + 30
+
     finally:
+        stop.set()
+        if worker is not None:
+            worker.join(timeout=12)
         q.close()
 
 
