@@ -727,6 +727,51 @@ export const api = {
     }),
   acknowledgeNetworkDevice: (deviceId: string) =>
     request<{ id: string; is_known: boolean }>(`/infra/networks/devices/${deviceId}/ack`, { method: "POST" }),
+  getRouterStatus: (data_mode: DataMode = "live") =>
+    request<{
+      configured: boolean;
+      authenticated: boolean;
+      data_mode: DataMode;
+      asset_id?: string;
+      asset_name?: string;
+      status: string;
+      stale?: boolean;
+      last_seen_at?: string | null;
+      router_info: {
+        model?: string | null;
+        firmware?: string | null;
+        uptime_seconds?: number | null;
+        cpu_percent?: number | null;
+        memory_percent?: number | null;
+        wan_up?: boolean | null;
+        wan_download_kbps?: number | null;
+        wan_upload_kbps?: number | null;
+        radios?: Record<string, unknown>;
+        cellular?: Record<string, unknown>;
+        source?: string;
+        recorded_at?: string;
+      } | null;
+      disclaimer?: string;
+    }>(`/infra/router/status?data_mode=${data_mode}`),
+  getRouterCapabilities: (data_mode: DataMode = "live") =>
+    request<{ data_mode: DataMode; capabilities: Record<string, boolean>; source: string | null }>(
+      `/infra/router/capabilities?data_mode=${data_mode}`
+    ),
+  getRouterEvents: (data_mode: DataMode = "live") =>
+    request<{
+      items: Array<{
+        id: string;
+        incident_type: string;
+        severity: string;
+        title: string;
+        summary: string;
+        status: string;
+        category: string;
+        opened_at: string;
+        resolved_at: string | null;
+      }>;
+      total: number;
+    }>(`/infra/router/events?data_mode=${data_mode}`),
   listEndpointEvents: (asset_id?: string, data_mode: DataMode = "live") => {
     const params = new URLSearchParams({ data_mode });
     if (asset_id) params.set("asset_id", asset_id);

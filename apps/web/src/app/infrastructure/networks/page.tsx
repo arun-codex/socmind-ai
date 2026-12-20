@@ -92,6 +92,18 @@ export default function NetworksPage() {
   const isAdmin = session?.user.role === "admin";
 
   const [summary, setSummary] = useState<NetSummary | null>(null);
+  const [routerStatus, setRouterStatus] = useState<{
+    configured: boolean;
+    authenticated: boolean;
+    status: string;
+    stale?: boolean;
+    last_seen_at?: string | null;
+    router_info: Record<string, unknown> | null;
+  } | null>(null);
+  const [routerEvents, setRouterEvents] = useState<Array<{ id: string; severity: string; title: string; summary: string; status: string; category: string; opened_at: string }>>([]);
+  const [activeTab, setActiveTab] = useState<
+    "overview" | "devices" | "traffic" | "radios" | "cellular" | "health" | "events"
+  >("overview");
   const [devices, setDevices] = useState<NetDevice[]>([]);
   const [metrics, setMetrics] = useState<InfraMetricPoint[]>([]);
   const [showVirtual, setShowVirtual] = useState(false);
@@ -104,14 +116,18 @@ export default function NetworksPage() {
     setLoading(true);
     setError(null);
     try {
-      const [sum, dev, met] = await Promise.all([
+      const [sum, dev, met, rStat, rEvs] = await Promise.all([
         api.getNetworkSummary(dataMode),
         api.listNetworkDevices(undefined, dataMode, { exclude_virtual: !showVirtual }),
         api.queryInfraMetrics({ hours: 6, data_mode: dataMode }),
+        api.getRouterStatus(dataMode).catch(() => null),
+        api.getRouterEvents(dataMode).catch(() => null),
       ]);
       setSummary(sum);
       setDevices(dev.items);
       setMetrics(met.items);
+      setRouterStatus(rStat);
+      setRouterEvents(rEvs?.items || []);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load network telemetry.");
     } finally {
@@ -207,6 +223,120 @@ export default function NetworksPage() {
         <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-4 py-2.5 text-xs text-rose-500 flex items-center gap-2">
           <ShieldAlert className="h-4 w-4 shrink-0" /> {error}
         </div>
+      )}
+
+      {/* Phase 4.18 Router Intelligence Tabs */}
+      <div className="flex flex-wrap gap-1.5 border-b border-border pb-2" role="tablist" aria-label="Router intelligence sections">
+        {(
+          [
+            ["overview", "Overview"],
+            ["devices", "Connected Devices"],
+            ["traffic", "Network Traffic"],
+            ["radios", "Wi-Fi Radios"],
+            ["cellular", "Cellular / 5G"],
+            ["health", "Router Health"],
+            ["events", "Security Events"],
+          ] as const
+        ).map(([key, label]) => (
+          <button
+            key={key}
+            type="button"
+            role="tab"
+            aria-selected={activeTab === key}
+            onClick={() => setActiveTab(key)}
+            className={`rounded-lg px-3 py-1.5 text-xs font-medium transition ${
+              activeTab === key
+                ? "bg-primary text-white"
+                : "text-muted hover:bg-surface-hover hover:text-ink"
+            }`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {/* Router Authentication Status Banner (honest, never fabricates router-wide metrics) */}
+      {routerStatus && !routerStatus.authenticated && (
+        <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-xs text-ink flex flex-wrap items-center justify-between gap-2">
+          <span>
+            <strong>Router-wide telemetry awaiting authentication:</strong>{" "}
+            <span className="text-muted">
+              Local <code className="font-mono">wlan0</code> telemetry is live below. To unlock Airtel AAP4221ZY WAN, CPU/RAM, 2.4/5 GHz radio, and 5G/cellular metrics, run <code className="font-mono">collector/router_collector.py</code> with an authorized local session or SNMPv3 read-only credentials.
+            </span>
+          </span>
+        </div>
+      )}
+
+      {activeTab === "cellular" && (
+        <Card className="p-5 text-xs space-y-2">
+          <div className="font-semibold text-sm text-ink">Cellular / 5G Radio Metrics</div>
+          {routerStatus?.authenticated && routerStatus.router_info?.cellular ? (
+            <pre className="rounded-lg border border-border bg-elevated p-3 font-mono text-[11px] overflow-auto">
+              {JSON.stringify(routerStatus.router_info.cellular, null, 2)}
+            </pre>
+          ) : (
+            <p className="text-muted">
+              Unavailable — RSRP, RSRQ, RSSI, SINR, network type, and band require authenticated read-only router access. No values are fabricated.
+            </p>
+          )}
+        </Card>
+      )}
+
+      {activeTab === "radios" && (
+        <Card className="p-5 text-xs space-y-2">
+          <div className="font-semibold text-sm text-ink">Router 2.4 GHz / 5 GHz Radio Status</div>
+          {routerStatus?.authenticated && routerStatus.router_info?.radios ? (
+            <pre className="rounded-lg border border-border bg-elevated p-3 font-mono text-[11px] overflow-auto">
+              {JSON.stringify(routerStatus.router_info.radios, null, 2)}
+            </pre>
+          ) : (
+            <p className="text-muted">
+              Local laptop <code className="font-mono">wlan0</code> link is active on{" "}
+              <strong>{wifi?.freq_mhz ? `${(wifi.freq_mhz / 1000).toFixed(2)} GHz` : "N/A"}</strong> at{" "}
+              <strong>{wifi?.signal_dbm != null ? `${wifi.signal_dbm} dBm` : "N/A"}</strong>. Full router-side 2.4 GHz / 5 GHz radio telemetry requires authenticated router collection.
+            </p>
+          )}
+        </Card>
+      )}
+
+      {activeTab === "health" && (
+        <Card className="p-5 text-xs space-y-2">
+          <div className="font-semibold text-sm text-ink">Router System Health</div>
+          {routerStatus?.authenticated && routerStatus.router_info ? (
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-3 pt-1">
+              <div className="rounded-lg border border-border p-3"><div className="text-muted">Model</div><div className="font-semibold mt-1">{String(routerStatus.router_info.model || "Unavailable")}</div></div>
+              <div className="rounded-lg border border-border p-3"><div className="text-muted">Firmware</div><div className="font-semibold mt-1">{String(routerStatus.router_info.firmware || "Unavailable")}</div></div>
+              <div className="rounded-lg border border-border p-3"><div className="text-muted">CPU</div><div className="font-semibold mt-1">{routerStatus.router_info.cpu_percent != null ? `${String(routerStatus.router_info.cpu_percent)}%` : "Unavailable"}</div></div>
+              <div className="rounded-lg border border-border p-3"><div className="text-muted">Memory</div><div className="font-semibold mt-1">{routerStatus.router_info.memory_percent != null ? `${String(routerStatus.router_info.memory_percent)}%` : "Unavailable"}</div></div>
+            </div>
+          ) : (
+            <p className="text-muted">
+              Model, firmware, CPU, memory, and uptime require authenticated router collection. Gateway ping ({wifi?.gateway || "192.168.1.1"}) is reachable ({wifi?.gateway_latency_ms != null ? `${wifi.gateway_latency_ms.toFixed(1)} ms` : "N/A"}).
+            </p>
+          )}
+        </Card>
+      )}
+
+      {activeTab === "events" && (
+        <Card className="p-4 text-xs space-y-2">
+          <div className="font-semibold text-sm text-ink">Router &amp; Network Events ({routerEvents.length})</div>
+          {routerEvents.length === 0 ? (
+            <p className="text-muted py-3">No router or network incidents recorded yet.</p>
+          ) : (
+            <div className="divide-y divide-border/60">
+              {routerEvents.map((ev) => (
+                <div key={ev.id} className="py-2 flex items-center justify-between gap-2">
+                  <div>
+                    <span className="font-medium text-ink">{ev.title}</span>
+                    <span className="ml-2 rounded bg-slate-500/15 px-1.5 py-0.5 text-[10px] text-muted">{ev.category}</span>
+                    <div className="text-[11px] text-muted">{ev.summary}</div>
+                  </div>
+                  <span className="text-[10px] text-muted shrink-0 uppercase">{ev.severity} · {ev.status}</span>
+                </div>
+              ))}
+            </div>
+          )}
+        </Card>
       )}
 
       {/* 6 Wi-Fi KPI Cards */}
