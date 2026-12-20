@@ -56,22 +56,52 @@ DataMode = Literal["live", "demo"]
 # ---------------------------------------------------------------------------
 
 
+VIRTUAL_IFACE_PREFIXES = ("docker", "br-", "veth", "lo", "tailscale", "virbr", "tun", "tap")
+
+
+def _is_virtual_iface(iface: str | None) -> bool:
+    if not iface:
+        return False
+    low = iface.strip().lower()
+    return any(low == p or low.startswith(p) for p in VIRTUAL_IFACE_PREFIXES)
+
+
+def _is_virtual_device(ip_addr: str | None, meta: dict[str, Any] | None) -> bool:
+    m = meta or {}
+    if m.get("is_virtual") is True:
+        return True
+    if _is_virtual_iface(m.get("interface")):
+        return True
+    if m.get("source") == "local_neighbor_table" and ip_addr:
+        if ip_addr.startswith(("172.17.", "172.18.", "172.19.", "172.20.", "172.21.", "127.")):
+            return True
+    return False
+
+
 class NetworkDeviceItem(BaseModel):
     mac_address: str = Field(min_length=11, max_length=32)
     ip_address: str | None = Field(default=None, max_length=64)
     hostname: str | None = Field(default=None, max_length=160)
     vendor: str | None = Field(default=None, max_length=120)
-    status: Literal["online", "offline", "unknown"] = "online"
+    status: Literal["online", "stale", "unreachable", "offline", "unknown"] = "online"
     metadata_json: dict[str, Any] = Field(default_factory=dict)
+
+
+class NetworkDeviceUpdateRequest(BaseModel):
+    hostname: str | None = Field(default=None, max_length=160)
+    is_known: bool | None = None
 
 
 class NetworkIngestRequest(BaseModel):
     asset_id: uuid.UUID
     recorded_at: datetime
+    interface: str | None = Field(default=None, max_length=48)
     gateway_up: bool | None = None
     gateway_latency_ms: float | None = Field(default=None, ge=0.0)
+    packet_loss_pct: float | None = Field(default=None, ge=0.0, le=100.0)
     download_kbps: float | None = Field(default=None, ge=0.0)
     upload_kbps: float | None = Field(default=None, ge=0.0)
+    wifi_info: dict[str, Any] = Field(default_factory=dict)
     capabilities: dict[str, bool] = Field(default_factory=dict)
     devices: list[NetworkDeviceItem] = Field(default_factory=list, max_length=512)
 
@@ -95,19 +125,39 @@ def ingest_network(
     new_devices = 0
     updated_devices = 0
     # Deduplicate by MAC within the same batch (e.g. dual-stack IPv4 + IPv6 neighbor entries)
-    deduped_devices: dict[str, NetworkDeviceItem] = {}
+    deduped_devices: dict[str, dict[str, Any]] = {}
     for d in body.devices:
         mac = d.mac_address.strip().lower()
-        prev = deduped_devices.get(mac)
-        if prev is None:
-            deduped_devices[mac] = d
+        iface = (d.metadata_json or {}).get("interface") or body.interface
+        is_v6 = bool(d.ip_address and ":" in d.ip_address)
+        entry = deduped_devices.get(mac)
+        if entry is None:
+            meta = dict(d.metadata_json or {})
+            if iface and not meta.get("interface"):
+                meta["interface"] = iface
+            if is_v6:
+                meta["ipv6_addresses"] = [d.ip_address]
+            deduped_devices[mac] = {"item": d, "meta": meta}
         else:
+            if is_v6 and d.ip_address:
+                v6s = list(entry["meta"].get("ipv6_addresses") or [])
+                if d.ip_address not in v6s:
+                    v6s.append(d.ip_address)
+                entry["meta"]["ipv6_addresses"] = v6s[:6]
+            prev: NetworkDeviceItem = entry["item"]
             prev_is_v4 = bool(prev.ip_address and ":" not in prev.ip_address)
             cur_is_v4 = bool(d.ip_address and ":" not in d.ip_address)
             if (cur_is_v4 and not prev_is_v4) or (d.status == "online" and prev.status != "online"):
-                deduped_devices[mac] = d
+                entry["item"] = d
 
-    for mac, d in deduped_devices.items():
+    for mac, wrapped in deduped_devices.items():
+        d = wrapped["item"]
+        merged_meta = wrapped["meta"]
+        is_virt = _is_virtual_device(d.ip_address, merged_meta)
+        merged_meta["is_virtual"] = is_virt
+        # Preserve fine-grained neighbor state in metadata_json while respecting ck_network_devices_status
+        merged_meta["neighbor_state"] = d.status
+        db_status = "online" if d.status == "online" else ("offline" if d.status in ("offline", "unreachable") else "unknown")
         existing = db.scalar(
             select(NetworkDevice).where(NetworkDevice.asset_id == asset.id, NetworkDevice.mac_address == mac)
         )
@@ -118,42 +168,59 @@ def ingest_network(
                 ip_address=d.ip_address,
                 hostname=d.hostname,
                 vendor=d.vendor,
-                status=d.status,
+                status=db_status,
                 is_known=False,
                 first_seen_at=ts,
                 last_seen_at=ts,
-                metadata_json=d.metadata_json,
+                metadata_json=merged_meta,
             )
             db.add(dev)
             new_devices += 1
-            # Informational incident — explicitly NOT presented as a confirmed cyberattack
-            _open_or_keep_incident(
-                db,
-                asset_id=asset.id,
-                incident_type=f"new_device_{mac}",
-                severity="low",
-                title=f"New network device discovered: {d.hostname or d.ip_address or mac}",
-                summary=f"MAC {mac} (IP {d.ip_address or 'unknown'}) seen on {asset.name}. Review and acknowledge if authorized.",
-                metadata={"mac_address": mac, "ip_address": d.ip_address, "hostname": d.hostname},
-            )
+            # Only raise informational new-device incidents for real non-virtual devices
+            if not is_virt:
+                _open_or_keep_incident(
+                    db,
+                    asset_id=asset.id,
+                    incident_type=f"new_device_{mac}",
+                    severity="low",
+                    title=f"New Wi-Fi/LAN device observed: {d.hostname or d.ip_address or mac}",
+                    summary=f"MAC {mac} (IP {d.ip_address or 'unknown'}) seen on {merged_meta.get('interface') or asset.name}. Review and acknowledge if authorized.",
+                    metadata={"mac_address": mac, "ip_address": d.ip_address, "hostname": d.hostname, "interface": merged_meta.get("interface")},
+                )
         else:
             existing.ip_address = d.ip_address or existing.ip_address
             existing.hostname = d.hostname or existing.hostname
             existing.vendor = d.vendor or existing.vendor
-            existing.status = d.status
+            existing.status = db_status
             existing.last_seen_at = ts
-            if d.metadata_json:
-                existing.metadata_json = d.metadata_json
+            existing_meta = dict(existing.metadata_json or {})
+            existing_meta.update(merged_meta)
+            existing.metadata_json = existing_meta
             updated_devices += 1
 
     # Record operational network metrics (strictly separate from auth events)
     metric_pairs: list[tuple[str, float, str]] = []
     if body.gateway_latency_ms is not None:
         metric_pairs.append(("gateway_latency_ms", body.gateway_latency_ms, "ms"))
+    if body.packet_loss_pct is not None:
+        metric_pairs.append(("gateway_packet_loss_pct", body.packet_loss_pct, "%"))
     if body.download_kbps is not None:
         metric_pairs.append(("net_download_kbps", body.download_kbps, "kbps"))
     if body.upload_kbps is not None:
         metric_pairs.append(("net_upload_kbps", body.upload_kbps, "kbps"))
+    wifi = body.wifi_info or {}
+    if wifi.get("signal_dbm") is not None:
+        metric_pairs.append(("wifi_signal_dbm", float(wifi["signal_dbm"]), "dBm"))
+    if wifi.get("freq_mhz") is not None:
+        metric_pairs.append(("wifi_freq_mhz", float(wifi["freq_mhz"]), "MHz"))
+    if wifi.get("rx_bitrate_mbps") is not None:
+        metric_pairs.append(("wifi_rx_bitrate_mbps", float(wifi["rx_bitrate_mbps"]), "Mbps"))
+    if wifi.get("tx_bitrate_mbps") is not None:
+        metric_pairs.append(("wifi_tx_bitrate_mbps", float(wifi["tx_bitrate_mbps"]), "Mbps"))
+    if wifi.get("rx_bytes") is not None:
+        metric_pairs.append(("wifi_rx_bytes", float(wifi["rx_bytes"]), "B"))
+    if wifi.get("tx_bytes") is not None:
+        metric_pairs.append(("wifi_tx_bytes", float(wifi["tx_bytes"]), "B"))
     now = _utcnow()
     for m_name, m_val, m_unit in metric_pairs:
         idem = hashlib.sha256(f"net|{asset.id}|{m_name}|{ts.isoformat()}".encode()).hexdigest()[:48]
@@ -174,10 +241,12 @@ def ingest_network(
 
     asset.last_seen_at = now
     asset.status = "offline" if body.gateway_up is False else "online"
+    meta = dict(asset.metadata_json or {})
     if body.capabilities:
-        meta = dict(asset.metadata_json or {})
         meta["network_capabilities"] = body.capabilities
-        asset.metadata_json = meta
+    if wifi:
+        meta["wifi_info"] = {**wifi, "interface": body.interface or wifi.get("interface"), "updated_at": ts.isoformat()}
+    asset.metadata_json = meta
     collector.last_heartbeat_at = now
     db.commit()
     sse_broker.publish_infra(
@@ -186,10 +255,72 @@ def ingest_network(
     return {"new_devices": new_devices, "updated_devices": updated_devices}
 
 
+@router_infra_ext.get("/networks/summary")
+def get_network_summary(
+    data_mode: DataMode = Query(default="live"),
+    ctx: AuthContext = Depends(require_staff),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    if ctx.user.role == "viewer" and data_mode == "live":
+        raise HTTPException(status_code=403, detail={"code": "FORBIDDEN", "message": "Viewers cannot access live network data."})
+    router_assets = db.scalars(
+        select(InfraAsset)
+        .where(InfraAsset.asset_type == "router", InfraAsset.data_mode == data_mode)
+        .order_by(desc(InfraAsset.last_seen_at))
+    ).all()
+    devices = db.scalars(
+        select(NetworkDevice)
+        .join(InfraAsset, InfraAsset.id == NetworkDevice.asset_id)
+        .where(InfraAsset.data_mode == data_mode)
+    ).all()
+    real_devs = [d for d in devices if not _is_virtual_device(d.ip_address, d.metadata_json)]
+    virt_devs = [d for d in devices if _is_virtual_device(d.ip_address, d.metadata_json)]
+
+    primary_wifi: dict[str, Any] | None = None
+    capabilities: dict[str, Any] = {}
+    asset_status = "unknown"
+    last_seen: str | None = None
+    asset_id_str: str | None = None
+    for a in router_assets:
+        meta = a.metadata_json or {}
+        if meta.get("wifi_info") and primary_wifi is None:
+            primary_wifi = meta["wifi_info"]
+            capabilities = meta.get("network_capabilities") or {}
+            asset_status = a.status
+            last_seen = a.last_seen_at.isoformat() if a.last_seen_at else None
+            asset_id_str = str(a.id)
+    if primary_wifi is None and router_assets:
+        a = router_assets[0]
+        capabilities = (a.metadata_json or {}).get("network_capabilities") or {}
+        asset_status = a.status
+        last_seen = a.last_seen_at.isoformat() if a.last_seen_at else None
+        asset_id_str = str(a.id)
+
+    return {
+        "data_mode": data_mode,
+        "asset_id": asset_id_str,
+        "status": asset_status,
+        "last_seen_at": last_seen,
+        "wifi_info": primary_wifi,
+        "capabilities": capabilities,
+        "counts": {
+            "wifi_total": len(real_devs),
+            "wifi_online": sum(1 for d in real_devs if (d.metadata_json or {}).get("neighbor_state", d.status) == "online"),
+            "wifi_stale": sum(1 for d in real_devs if (d.metadata_json or {}).get("neighbor_state", d.status) == "stale"),
+            "wifi_known": sum(1 for d in real_devs if d.is_known),
+            "wifi_unknown": sum(1 for d in real_devs if not d.is_known),
+            "virtual_excluded": len(virt_devs),
+        },
+        "disclaimer": "Local interface bandwidth and neighbor-table devices reflect observations from this host only, not total router bandwidth or complete Wi-Fi client inventory.",
+    }
+
+
 @router_infra_ext.get("/networks/devices")
 def list_network_devices(
     asset_id: uuid.UUID | None = Query(default=None),
     data_mode: DataMode = Query(default="live"),
+    exclude_virtual: bool = Query(default=False),
+    interface: str | None = Query(default=None),
     ctx: AuthContext = Depends(require_staff),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
@@ -205,24 +336,64 @@ def list_network_devices(
     if asset_id:
         stmt = stmt.where(NetworkDevice.asset_id == asset_id)
     rows = db.scalars(stmt).all()
-    return {
-        "items": [
+    items = []
+    for d in rows:
+        meta = d.metadata_json or {}
+        is_virt = _is_virtual_device(d.ip_address, meta)
+        dev_iface = meta.get("interface")
+        if exclude_virtual and is_virt:
+            continue
+        if interface and dev_iface != interface:
+            continue
+        items.append(
             {
                 "id": str(d.id),
                 "asset_id": str(d.asset_id),
                 "mac_address": d.mac_address,
                 "ip_address": d.ip_address,
+                "ipv6_addresses": meta.get("ipv6_addresses") or [],
                 "hostname": d.hostname,
                 "vendor": d.vendor,
-                "status": d.status,
+                "interface": dev_iface,
+                "is_virtual": is_virt,
+                "status": meta.get("neighbor_state") or d.status,
                 "is_known": d.is_known,
                 "first_seen_at": d.first_seen_at.isoformat(),
                 "last_seen_at": d.last_seen_at.isoformat(),
             }
-            for d in rows
-        ],
-        "total": len(rows),
-    }
+        )
+    return {"items": items, "total": len(items)}
+
+
+@router_infra_ext.patch("/networks/devices/{device_id}", dependencies=[Depends(require_csrf)])
+def update_network_device(
+    device_id: uuid.UUID,
+    body: NetworkDeviceUpdateRequest,
+    request: Request,
+    admin_ctx: AuthContext = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    dev = db.get(NetworkDevice, device_id)
+    if dev is None:
+        raise HTTPException(status_code=404, detail={"code": "DEVICE_NOT_FOUND", "message": "Network device not found."})
+    if body.hostname is not None:
+        dev.hostname = body.hostname.strip() or None
+    if body.is_known is not None:
+        dev.is_known = body.is_known
+        if body.is_known:
+            _resolve_open_incidents(db, asset_id=dev.asset_id, incident_type=f"new_device_{dev.mac_address}")
+    record_audit(
+        db,
+        actor_id=admin_ctx.user.id,
+        action="infra.network_device_updated",
+        target_type="network_device",
+        target_id=str(dev.id),
+        outcome="ok",
+        request_id=get_request_id(request),
+        change_summary={"hostname": dev.hostname, "is_known": dev.is_known},
+    )
+    db.commit()
+    return {"id": str(dev.id), "hostname": dev.hostname, "is_known": dev.is_known}
 
 
 @router_infra_ext.post("/networks/devices/{device_id}/ack", dependencies=[Depends(require_csrf)])

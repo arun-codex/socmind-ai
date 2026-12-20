@@ -107,7 +107,7 @@ export default function OverviewPage() {
         api.getInfraOverview(dataMode).catch(() => null),
         api.listInfraWebsites(dataMode).catch(() => null),
         api.listDockerContainers(undefined, dataMode).catch(() => null),
-        api.listNetworkDevices(undefined, dataMode).catch(() => null),
+        api.listNetworkDevices(undefined, dataMode, { exclude_virtual: true }).catch(() => null),
         api.queryInfraMetrics({ hours: 6, data_mode: dataMode }).catch(() => null),
         api.getInfraTimeline(dataMode, 12).catch(() => null),
       ]);

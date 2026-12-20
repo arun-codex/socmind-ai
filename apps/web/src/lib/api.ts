@@ -663,9 +663,43 @@ export const api = {
     request<{ id: string; status: string; resolved_at: string }>(`/infra/incidents/${incidentId}/resolve`, {
       method: "POST",
     }),
-  listNetworkDevices: (asset_id?: string, data_mode: DataMode = "live") => {
+  getNetworkSummary: (data_mode: DataMode = "live") =>
+    request<{
+      data_mode: DataMode;
+      asset_id: string | null;
+      status: string;
+      last_seen_at: string | null;
+      wifi_info: {
+        ssid?: string;
+        interface?: string;
+        bssid?: string;
+        gateway?: string;
+        subnet?: string;
+        signal_dbm?: number;
+        freq_mhz?: number;
+        rx_bitrate_mbps?: number;
+        tx_bitrate_mbps?: number;
+        rx_bytes?: number;
+        tx_bytes?: number;
+        gateway_latency_ms?: number;
+        packet_loss_pct?: number;
+      } | null;
+      capabilities: Record<string, boolean>;
+      counts: {
+        wifi_total: number;
+        wifi_online: number;
+        wifi_stale: number;
+        wifi_known: number;
+        wifi_unknown: number;
+        virtual_excluded: number;
+      };
+      disclaimer: string;
+    }>(`/infra/networks/summary?data_mode=${data_mode}`),
+  listNetworkDevices: (asset_id?: string, data_mode: DataMode = "live", opts?: { exclude_virtual?: boolean; interface?: string }) => {
     const params = new URLSearchParams({ data_mode });
     if (asset_id) params.set("asset_id", asset_id);
+    if (opts?.exclude_virtual) params.set("exclude_virtual", "true");
+    if (opts?.interface) params.set("interface", opts.interface);
     const qs = "?" + params.toString();
     return request<{
       items: Array<{
@@ -673,8 +707,11 @@ export const api = {
         asset_id: string;
         mac_address: string;
         ip_address: string | null;
+        ipv6_addresses?: string[];
         hostname: string | null;
         vendor: string | null;
+        interface?: string | null;
+        is_virtual?: boolean;
         status: string;
         is_known: boolean;
         first_seen_at: string;
@@ -683,6 +720,11 @@ export const api = {
       total: number;
     }>(`/infra/networks/devices${qs}`);
   },
+  updateNetworkDevice: (deviceId: string, body: { hostname?: string; is_known?: boolean }) =>
+    request<{ id: string; hostname: string | null; is_known: boolean }>(`/infra/networks/devices/${deviceId}`, {
+      method: "PATCH",
+      body: JSON.stringify(body),
+    }),
   acknowledgeNetworkDevice: (deviceId: string) =>
     request<{ id: string; is_known: boolean }>(`/infra/networks/devices/${deviceId}/ack`, { method: "POST" }),
   listEndpointEvents: (asset_id?: string, data_mode: DataMode = "live") => {
