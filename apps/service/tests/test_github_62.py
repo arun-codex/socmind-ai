@@ -123,7 +123,8 @@ def test_github_enroll_rbac_and_webhook_security(gh_lab):
         op_alert = next(a for a in soc_alerts if "gh_repeated_workflow_failure" in a.rule_ids)
         assert op_alert.facts["kind"] == "operational" and op_alert.facts["mitre_attack"] == []
         sec_alert = next(a for a in soc_alerts if "gh_secret_scanning_high" in a.rule_ids)
-        assert sec_alert.facts["kind"] == "security" and "T1552.001" in sec_alert.facts["mitre_attack"]
+        assert sec_alert.facts["kind"] == "security" and sec_alert.facts["mitre_attack"] == []
+        assert sec_alert.facts["mitre_reason"]
 
     # Viewer blocked from live intel and enrollment
     c.cookies.clear()

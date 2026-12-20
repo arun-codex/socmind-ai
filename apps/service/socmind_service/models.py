@@ -1103,3 +1103,36 @@ class GitHubSyncCheckpoint(Base):
     permission_matrix_json: Mapped[dict] = mapped_column(JSONBType(), nullable=False, default=dict)
     last_synced_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+
+
+class GitHubMgmtOperation(Base):
+    """Audited GitHub management operations with review-branch defaults and replay nonces."""
+    __tablename__ = "github_mgmt_operations"
+
+    id: Mapped[uuid.UUID] = mapped_column(GUID(), primary_key=True, default=uuid.uuid4)
+    repo_full_name: Mapped[str] = mapped_column(String(180), nullable=False)
+    action: Mapped[str] = mapped_column(String(48), nullable=False)
+    target_ref: Mapped[str | None] = mapped_column(String(160), nullable=True)
+    sensitive: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    requires_owner_approval: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    owner_approved: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    reversible: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    nonce: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
+    diff_preview: Mapped[str | None] = mapped_column(String(2000), nullable=True)
+    expected_impact: Mapped[str] = mapped_column(String(400), nullable=False)
+    payload_json: Mapped[dict] = mapped_column(JSONBType(), nullable=False, default=dict)
+    previous_state_json: Mapped[dict] = mapped_column(JSONBType(), nullable=False, default=dict)
+    status: Mapped[str] = mapped_column(String(28), nullable=False, default="planned")
+    verification_note: Mapped[str | None] = mapped_column(String(400), nullable=True)
+    requested_by: Mapped[uuid.UUID] = mapped_column(GUID(), ForeignKey("users.id"), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+    completed_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('planned','awaiting_approval','executed_verified','failed','cancelled','rolled_back','expired','unsupported')",
+            name="ck_gh_mgmt_status",
+        ),
+        Index("idx_gh_mgmt_repo_time", "repo_full_name", "created_at"),
+    )

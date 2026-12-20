@@ -8,8 +8,9 @@ import { useAuth } from "@/components/auth-provider";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { EmptyState } from "@/components/ui/empty-state";
+import { GitHubMgmtPanel } from "@/components/features/github-mgmt-panel";
 
-type GHTab = "overview" | "repos" | "logs" | "actions" | "security" | "prs" | "audit" | "deployments";
+type GHTab = "overview" | "repos" | "logs" | "actions" | "security" | "prs" | "audit" | "deployments" | "management";
 type OverviewData = Awaited<ReturnType<typeof api.ghIntelOverview>>;
 type CapData = Awaited<ReturnType<typeof api.ghIntelCapabilities>>;
 type EventItem = Awaited<ReturnType<typeof api.ghIntelEvents>>["items"][number];
@@ -24,6 +25,7 @@ const TABS: Array<[GHTab, string]> = [
   ["prs", "Pull Requests"],
   ["audit", "Access and Audit"],
   ["deployments", "Deployments"],
+  ["management", "Management"],
 ];
 
 export default function GitHubReposPage() {
@@ -291,8 +293,11 @@ export default function GitHubReposPage() {
         </div>
       )}
 
+      {/* Management Tab */}
+      {tab === "management" && <GitHubMgmtPanel />}
+
       {/* Filter Bar for Event & Alert Tabs */}
-      {tab !== "overview" && tab !== "repos" && (
+      {tab !== "overview" && tab !== "repos" && tab !== "management" && (
         <div className="flex flex-wrap items-center gap-2 text-xs">
           <select
             aria-label="Filter by repository"

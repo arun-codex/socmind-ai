@@ -1066,4 +1066,52 @@ export const api = {
     request<{ removed: boolean; repo_full_name: string }>(`/github/intel/repos/${encodeURIComponent(assetId)}`, {
       method: "DELETE",
     }),
+
+  // Phase 6.3: GitHub Management (gated read/write)
+  ghMgmtStatus: () =>
+    request<{
+      readonly_token_configured: boolean;
+      mgmt_token_configured: boolean;
+      github_app_configured: boolean;
+      default_write_branch_policy: string;
+      branch_protection_bypass_allowed: boolean;
+      sensitive_actions: string[];
+      irreversible_actions: string[];
+    }>("/github/mgmt/status"),
+  ghMgmtOperations: (repo?: string) => {
+    const qs = repo ? `?repo=${encodeURIComponent(repo)}` : "";
+    return request<{
+      items: Array<{
+        id: string;
+        repo_full_name: string;
+        action: string;
+        target_ref: string | null;
+        sensitive: boolean;
+        requires_owner_approval: boolean;
+        owner_approved: boolean;
+        reversible: boolean;
+        nonce: string;
+        expires_at: string;
+        diff_preview: string | null;
+        expected_impact: string;
+        status: string;
+        verification_note: string | null;
+        created_at: string;
+      }>;
+    }>(`/github/mgmt/operations${qs}`);
+  },
+  ghMgmtPlan: (body: {
+    repo_full_name: string;
+    action: string;
+    target_ref?: string;
+    diff_preview?: string;
+  }) =>
+    request<{ id: string; status: string; nonce: string; sensitive: boolean }>("/github/mgmt/operations/plan", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  ghMgmtCancel: (opId: string) =>
+    request<{ id: string; status: string }>(`/github/mgmt/operations/${encodeURIComponent(opId)}/cancel`, {
+      method: "POST",
+    }),
 };

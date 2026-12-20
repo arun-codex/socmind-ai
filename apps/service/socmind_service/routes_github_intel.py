@@ -128,6 +128,11 @@ def _emit_github_alert(
         "summary": summary[:320],
         "source_url": source_url,
         "mitre_attack": mitre,
+        "mitre_reason": (
+            "Repository metadata, configuration changes, and vulnerability alerts are "
+            "review signals and do not by themselves establish an executed ATT&CK technique."
+            if not mitre else None
+        ),
         "source_label": f"GitHub ({asset.target})",
         "review_only": kind == "operational",
         "ml_status": "rules_only",
@@ -563,7 +568,7 @@ async def github_intel_webhook(
                 severity="medium",
                 kind="security",
                 summary=summary,
-                mitre=["T1195.002"],
+                mitre=[],
                 source_url=src_url,
                 event_key=x_github_delivery,
             )
@@ -583,7 +588,7 @@ async def github_intel_webhook(
                 severity="high",
                 kind="security",
                 summary=summary,
-                mitre=["T1485"],
+                mitre=[],
                 source_url=src_url,
                 event_key=x_github_delivery,
             )
@@ -652,7 +657,7 @@ async def github_intel_webhook(
                 severity="high",
                 kind="security",
                 summary=summary,
-                mitre=["T1530"],
+                mitre=[],
                 source_url=src_url,
                 event_key=x_github_delivery,
             )
@@ -671,7 +676,7 @@ async def github_intel_webhook(
             severity="medium",
             kind="security",
             summary=summary,
-            mitre=["T1098"],
+            mitre=[],
             source_url=src_url,
             event_key=x_github_delivery,
         )
@@ -727,7 +732,7 @@ async def github_intel_webhook(
                     )
                 )
         if state == "open" and severity in ("critical", "high"):
-            mitre = ["T1552.001"] if event_name == "secret_scanning_alert" else (["T1190"] if event_name == "dependabot_alert" else [])
+            mitre = []
             _emit_github_alert(
                 db,
                 asset=asset,
