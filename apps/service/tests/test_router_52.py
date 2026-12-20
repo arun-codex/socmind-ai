@@ -66,6 +66,15 @@ def test_syslog_never_overwrites_polling_metrics_and_tracks_occurrences(r52_clie
     t1 = datetime.now(timezone.utc) - timedelta(seconds=90)
     t2 = t1 + timedelta(seconds=30)
 
+    # A generic collector request must not mark router polling as authenticated.
+    heartbeat = client.post(
+        "/api/v1/infra/ingest/router", headers={"X-Collector-Token": tok},
+        json={"asset_id": aid, "recorded_at": t1.isoformat(), "source": "router_collector",
+              "capabilities": {"router_auth_session": True}},
+    )
+    assert heartbeat.status_code == 422
+    assert client.get("/api/v1/infra/router/status?data_mode=live").json()["authenticated"] is False
+
     # 1. Authenticated polling writes rich router metrics
     r1 = client.post(
         "/api/v1/infra/ingest/router",
@@ -74,6 +83,7 @@ def test_syslog_never_overwrites_polling_metrics_and_tracks_occurrences(r52_clie
             "asset_id": aid,
             "recorded_at": t1.isoformat(),
             "source": "router_collector",
+            "capabilities": {"router_auth_session": True},
             "model": "Airtel AAP4221ZY",
             "firmware": "v5.2",
             "uptime_seconds": 7200,
@@ -85,6 +95,13 @@ def test_syslog_never_overwrites_polling_metrics_and_tracks_occurrences(r52_clie
         },
     )
     assert r1.status_code == 200
+
+    malicious_mix = client.post(
+        "/api/v1/infra/ingest/router", headers={"X-Collector-Token": tok},
+        json={"asset_id": aid, "recorded_at": t2.isoformat(), "source": "direct_syslog",
+              "cpu_percent": 99, "capabilities": {"router_auth_session": True}},
+    )
+    assert malicious_mix.status_code == 422
 
     # 2. Direct Syslog push with NO metrics arrives twice with same event_key
     for offset in (0, 10):
@@ -131,3 +148,4 @@ def test_syslog_never_overwrites_polling_metrics_and_tracks_occurrences(r52_clie
 
     client.post("/api/v1/session/login", json={"handle": "viewer52", "password": "ViewerStrong!Pass52"})
     assert client.patch("/api/v1/infra/router/mode", json={"integration_mode": "syslog"}).status_code == 403
+
