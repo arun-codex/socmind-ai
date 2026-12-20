@@ -1027,3 +1027,79 @@ class NetworkControlCommand(Base):
         ),
         Index("idx_nac_cmd_asset_status", "asset_id", "status", "created_at"),
     )
+
+
+class GitHubEvent(Base):
+    """Sanitized GitHub repository event log (no source code, secrets, or raw logs)."""
+    __tablename__ = "github_events"
+
+    id: Mapped[uuid.UUID] = mapped_column(GUID(), primary_key=True, default=uuid.uuid4)
+    asset_id: Mapped[uuid.UUID] = mapped_column(
+        GUID(), ForeignKey("infra_assets.id", ondelete="CASCADE"), nullable=False
+    )
+    repo_full_name: Mapped[str] = mapped_column(String(180), nullable=False)
+    category: Mapped[str] = mapped_column(String(32), nullable=False)
+    event_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    severity: Mapped[str] = mapped_column(String(24), nullable=False, default="info")
+    kind: Mapped[str] = mapped_column(String(24), nullable=False, default="operational")
+    actor_login: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    summary: Mapped[str] = mapped_column(String(400), nullable=False)
+    source_url: Mapped[str | None] = mapped_column(String(400), nullable=True)
+    metadata_json: Mapped[dict] = mapped_column(JSONBType(), nullable=False, default=dict)
+    idempotency_key: Mapped[str] = mapped_column(String(128), unique=True, nullable=False)
+    data_mode: Mapped[str] = mapped_column(String(16), nullable=False, default="live")
+    occurred_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+    ingested_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+
+    __table_args__ = (
+        CheckConstraint("severity IN ('info','low','medium','high','critical')", name="ck_gh_ev_sev"),
+        CheckConstraint("kind IN ('operational','security')", name="ck_gh_ev_kind"),
+        Index("idx_gh_events_repo_time", "repo_full_name", "occurred_at"),
+    )
+
+
+class GitHubSecurityAlert(Base):
+    """Normalized Dependabot, Code Scanning, and Secret Scanning metadata (no secret values)."""
+    __tablename__ = "github_security_alerts"
+
+    id: Mapped[uuid.UUID] = mapped_column(GUID(), primary_key=True, default=uuid.uuid4)
+    asset_id: Mapped[uuid.UUID] = mapped_column(
+        GUID(), ForeignKey("infra_assets.id", ondelete="CASCADE"), nullable=False
+    )
+    repo_full_name: Mapped[str] = mapped_column(String(180), nullable=False)
+    alert_source: Mapped[str] = mapped_column(String(32), nullable=False)
+    external_number: Mapped[int] = mapped_column(Integer, nullable=False)
+    severity: Mapped[str] = mapped_column(String(24), nullable=False, default="medium")
+    state: Mapped[str] = mapped_column(String(32), nullable=False, default="open")
+    title: Mapped[str] = mapped_column(String(240), nullable=False)
+    rule_or_package: Mapped[str | None] = mapped_column(String(160), nullable=True)
+    source_url: Mapped[str | None] = mapped_column(String(400), nullable=True)
+    data_mode: Mapped[str] = mapped_column(String(16), nullable=False, default="live")
+    detected_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+
+    __table_args__ = (
+        UniqueConstraint("asset_id", "alert_source", "external_number", name="uq_gh_sec_alert_ext"),
+        CheckConstraint("alert_source IN ('dependabot','code_scanning','secret_scanning')", name="ck_gh_sec_src"),
+        CheckConstraint("severity IN ('info','low','medium','high','critical')", name="ck_gh_sec_sev"),
+        Index("idx_gh_sec_repo_state", "repo_full_name", "state"),
+    )
+
+
+class GitHubSyncCheckpoint(Base):
+    """Per-repository polling cursor, auth health, and GitHub API rate-limit status."""
+    __tablename__ = "github_sync_checkpoints"
+
+    asset_id: Mapped[uuid.UUID] = mapped_column(
+        GUID(), ForeignKey("infra_assets.id", ondelete="CASCADE"), primary_key=True
+    )
+    repo_full_name: Mapped[str] = mapped_column(String(180), nullable=False)
+    visibility: Mapped[str | None] = mapped_column(String(24), nullable=True)
+    auth_status: Mapped[str] = mapped_column(String(24), nullable=False, default="unconfigured")
+    cursor_json: Mapped[dict] = mapped_column(JSONBType(), nullable=False, default=dict)
+    rate_limit_remaining: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    rate_limit_reset_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    last_error: Mapped[str | None] = mapped_column(String(320), nullable=True)
+    permission_matrix_json: Mapped[dict] = mapped_column(JSONBType(), nullable=False, default=dict)
+    last_synced_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)

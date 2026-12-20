@@ -962,4 +962,108 @@ export const api = {
     request<{ id: string; status: string }>(`/nac/commands/${encodeURIComponent(commandId)}/rollback`, {
       method: "POST",
     }),
+
+  // Phase 6.2: GitHub Security Intelligence
+  ghIntelOverview: (data_mode: DataMode = "live") =>
+    request<{
+      data_mode: DataMode;
+      token_configured: boolean;
+      webhook_secret_configured: boolean;
+      kpis: {
+        total_repos: number;
+        open_security_alerts: number;
+        critical_alerts: number;
+        high_alerts: number;
+        failed_workflows_7d: number;
+        severity_breakdown: Record<string, number>;
+      };
+      repos: Array<{
+        asset_id: string;
+        name: string;
+        repo_full_name: string;
+        enabled: boolean;
+        visibility: string | null;
+        auth_status: string;
+        rate_limit_remaining: number | null;
+        last_error: string | null;
+        last_synced_at: string | null;
+        default_branch: string | null;
+        last_commit_sha: string | null;
+        open_prs_count: number | null;
+        last_workflow_conclusion: string | null;
+        security_alerts_open: number;
+      }>;
+    }>(`/github/intel/overview?data_mode=${data_mode}`),
+  ghIntelCapabilities: () =>
+    request<{
+      auth: { pat_configured: boolean; webhook_secret_configured: boolean; api_base: string };
+      capabilities: Array<{
+        source: string;
+        label: string;
+        public: boolean;
+        pat: boolean;
+        github_app: boolean;
+        note: string;
+      }>;
+    }>("/github/intel/capabilities"),
+  ghIntelEvents: (params: { data_mode?: DataMode; repo?: string; category?: string; severity?: string; q?: string }) => {
+    const qs = new URLSearchParams({ data_mode: params.data_mode || "live" });
+    if (params.repo) qs.set("repo", params.repo);
+    if (params.category) qs.set("category", params.category);
+    if (params.severity) qs.set("severity", params.severity);
+    if (params.q) qs.set("q", params.q);
+    return request<{
+      items: Array<{
+        id: string;
+        repo_full_name: string;
+        category: string;
+        event_type: string;
+        severity: string;
+        kind: string;
+        actor_login: string | null;
+        summary: string;
+        source_url: string | null;
+        occurred_at: string;
+      }>;
+    }>(`/github/intel/events?${qs.toString()}`);
+  },
+  ghIntelAlerts: (params: { data_mode?: DataMode; repo?: string; alert_source?: string; severity?: string }) => {
+    const qs = new URLSearchParams({ data_mode: params.data_mode || "live" });
+    if (params.repo) qs.set("repo", params.repo);
+    if (params.alert_source) qs.set("alert_source", params.alert_source);
+    if (params.severity) qs.set("severity", params.severity);
+    return request<{
+      items: Array<{
+        id: string;
+        repo_full_name: string;
+        alert_source: string;
+        external_number: number;
+        severity: string;
+        state: string;
+        title: string;
+        rule_or_package: string | null;
+        source_url: string | null;
+        detected_at: string;
+        updated_at: string;
+      }>;
+    }>(`/github/intel/alerts?${qs.toString()}`);
+  },
+  ghIntelEnrollRepo: (body: { repo_full_name: string; display_name?: string; data_mode: DataMode }) =>
+    request<{ asset_id: string; repo_full_name: string }>("/github/intel/repos", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  ghIntelCheckRepo: (assetId: string) =>
+    request<{
+      asset_id: string;
+      repo_full_name: string;
+      visibility: string | null;
+      auth_status: string;
+      rate_limit_remaining: number | null;
+      last_error: string | null;
+    }>(`/github/intel/repos/${encodeURIComponent(assetId)}/check`),
+  ghIntelRemoveRepo: (assetId: string) =>
+    request<{ removed: boolean; repo_full_name: string }>(`/github/intel/repos/${encodeURIComponent(assetId)}`, {
+      method: "DELETE",
+    }),
 };
