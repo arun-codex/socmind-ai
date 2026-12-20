@@ -1,0 +1,16 @@
+[Unit]
+Description=SOCMind LAN-only router Syslog observation
+After=network-online.target
+
+[Service]
+Type=simple
+UMask=0077
+Environment=SOCMIND_EDGE_BIND=192.168.1.8
+Environment=SOCMIND_EDGE_ROUTER=192.168.1.1
+ExecStart=%h/.local/share/socmind-secure-edge/venv/bin/python %h/.local/share/socmind-secure-edge/secure_edge_syslog.py observe
+Restart=on-failure
+RestartSec=30
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target
