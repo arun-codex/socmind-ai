@@ -108,9 +108,38 @@ def _is_stale(iso_ts: str | None, minutes: int = 5) -> bool:
         return True
 
 
+def _has_router_measurements(body: RouterIngestRequest) -> bool:
+    return any(getattr(body, field) is not None for field in (
+        "model", "firmware", "uptime_seconds", "cpu_percent", "memory_percent",
+        "wan_up", "wan_rx_bytes", "wan_tx_bytes", "wan_download_kbps", "wan_upload_kbps",
+    )) or bool(body.radios or body.cellular or body.devices)
+
+
+def _is_authenticated_sample(body: RouterIngestRequest) -> bool:
+    # Collector attestation, NOT server-side proof of authentication to the router.
+    # Require a successful read with data, never a heartbeat or a Syslog frame.
+    return (
+        body.source == "router_collector"
+        and body.capabilities.get("router_auth_session") is True
+        and _has_router_measurements(body)
+    )
+
+
 def _merge_router_info(prev_info: dict[str, Any], body: RouterIngestRequest, dl_kbps: float | None, ul_kbps: float | None, ts: datetime) -> dict[str, Any]:
     """Source-aware partial merge: Syslog-only pushes NEVER overwrite authenticated router metrics."""
     merged = dict(prev_info)
+    if body.source in ("direct_syslog", "router_syslog"):
+        previous = merged.get("last_syslog_at")
+        if not previous or ts.isoformat() > previous:
+            merged["last_syslog_at"] = ts.isoformat()
+        merged["syslog_event_count"] = int(merged.get("syslog_event_count") or 0) + len(body.security_events)
+        merged["source"] = body.source
+        return merged
+    if not _is_authenticated_sample(body):
+        return merged
+    previous = merged.get("last_authenticated_poll_at")
+    if previous and ts.isoformat() <= previous:
+        return merged
     for field_name in ("model", "firmware", "uptime_seconds", "cpu_percent", "memory_percent", "wan_up", "wan_rx_bytes", "wan_tx_bytes"):
         val = getattr(body, field_name)
         if val is not None:
@@ -128,14 +157,10 @@ def _merge_router_info(prev_info: dict[str, Any], body: RouterIngestRequest, dl_
         cell.update(body.cellular)
         merged["cellular"] = cell
 
-    is_syslog = body.source in ("direct_syslog", "router_syslog")
-    if is_syslog:
-        merged["last_syslog_at"] = ts.isoformat()
-        merged["syslog_event_count"] = int(merged.get("syslog_event_count") or 0) + len(body.security_events)
-    else:
-        merged["last_polling_at"] = ts.isoformat()
-        merged["last_polling_source"] = body.source
-        merged["recorded_at"] = ts.isoformat()
+    merged["last_polling_at"] = ts.isoformat()
+    merged["last_authenticated_poll_at"] = ts.isoformat()
+    merged["last_polling_source"] = body.source
+    merged["recorded_at"] = ts.isoformat()
     merged["source"] = body.source
     return merged
 
@@ -171,8 +196,22 @@ def ingest_router_telemetry(
     if collector.asset_id != asset.id:
         raise HTTPException(status_code=403, detail={"code": "COLLECTOR_SCOPE_MISMATCH", "message": "Collector token is not scoped to this router asset."})
 
+    is_syslog = body.source in ("direct_syslog", "router_syslog")
+    if body.source not in ("direct_syslog", "router_syslog", "router_collector"):
+        raise HTTPException(status_code=422, detail={"code": "INVALID_ROUTER_SOURCE", "message": "Unsupported router telemetry source."})
+    if is_syslog and _has_router_measurements(body):
+        raise HTTPException(status_code=422, detail={"code": "SYSLOG_METRICS_NOT_ALLOWED", "message": "Syslog cannot write router polling metrics."})
+    if not is_syslog and not _is_authenticated_sample(body):
+        raise HTTPException(status_code=422, detail={"code": "AUTHENTICATED_SAMPLE_REQUIRED", "message": "Polling requires a successful authenticated read with measurements. Use collector heartbeat for liveness."})
     meta = dict(asset.metadata_json or {})
     prev_info = dict(meta.get("router_info") or {})
+    if not is_syslog:
+        last = prev_info.get("last_authenticated_poll_at")
+        if last and ts <= datetime.fromisoformat(last):
+            # Late/replayed snapshots must not reset counters or current device state.
+            return {"asset_id": str(asset.id), "source": body.source, "metrics_written": 0,
+                    "new_devices": 0, "updated_devices": 0, "events_received": 0,
+                    "duplicate_or_late": True}
     prev_ts_str = prev_info.get("recorded_at")
     dt_s = 0.0
     if prev_ts_str:
@@ -394,13 +433,14 @@ def ingest_router_telemetry(
     meta["router_info"] = _merge_router_info(prev_info, body, dl_kbps, ul_kbps, ts)
     if body.capabilities:
         caps = dict(meta.get("router_capabilities") or {})
-        caps.update(body.capabilities)
+        caps.update({"syslog_udp": True} if is_syslog and body.capabilities.get("syslog_udp") is True else
+                    {} if is_syslog else body.capabilities)
         meta["router_capabilities"] = caps
     asset.metadata_json = meta
     asset.last_seen_at = now
     if body.wan_up is not None:
         asset.status = "offline" if body.wan_up is False else "online"
-    elif asset.status == "unknown":
+    elif not is_syslog and asset.status == "unknown":
         asset.status = "online"
     collector.last_heartbeat_at = now
     db.commit()
@@ -470,9 +510,9 @@ def get_router_status(
     wifi_info = meta.get("wifi_info") or {}
     last_seen = asset.last_seen_at.isoformat() if asset.last_seen_at else None
     last_syslog = (r_info or {}).get("last_syslog_at")
-    last_polling = (r_info or {}).get("last_polling_at")
+    last_polling = (r_info or {}).get("last_authenticated_poll_at")
     last_wifi = wifi_info.get("updated_at")
-    is_authenticated = bool(last_polling)
+    is_authenticated = bool(last_polling) and not _is_stale(last_polling, 5)
     stale = _is_stale(last_seen, minutes=5)
     syslog_status = "active" if (last_syslog and not _is_stale(last_syslog, 10)) else ("stale" if last_syslog else "awaiting_events")
     polling_status = "active" if (last_polling and not _is_stale(last_polling, 5)) else ("stale" if last_polling else "awaiting_auth")
@@ -630,3 +670,4 @@ def get_router_events(
         ],
         "total": len(rows),
     }
+
