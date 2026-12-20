@@ -272,10 +272,13 @@ export interface ThreatMapMarker {
   alert_id: string;
   source_ip: string;
   asset_ref: string;
+  category?: string;
   severity: SeverityLevel;
   risk: number;
   state: AlertState;
   rule_ids: string[];
+  incident_id?: string | null;
+  disposition?: string | null;
   window_start: string;
   latitude: number;
   longitude: number;
@@ -283,20 +286,49 @@ export interface ThreatMapMarker {
   country_code: string | null;
   country_name: string | null;
   region: string | null;
+  is_private?: boolean;
   is_simulated: boolean;
   provider: string;
+  confidence?: "simulated" | "city" | "country" | "unavailable";
+  facts?: Record<string, unknown>;
+  remediation?: string;
+}
+
+export interface ThreatMapFeedItem extends Omit<ThreatMapMarker, "latitude" | "longitude"> {
+  latitude?: number | null;
+  longitude?: number | null;
 }
 
 export interface ThreatMapData {
   data_mode: DataMode;
+  updated_at?: string;
+  geoip_status?: {
+    available: boolean;
+    database_type: string;
+    disclaimer: string;
+  };
   summary: {
+    total_alerts?: number;
     geolocated_alerts: number;
     countries_represented: number;
+    critical_threats?: number;
+    high_threats?: number;
     active_critical_alerts: number;
     unique_source_ips: number;
+    monitored_assets?: number;
     unlocated_events: number;
   };
   markers: ThreatMapMarker[];
+  unlocated_feed?: ThreatMapFeedItem[];
+  destination_assets?: Array<{
+    asset_ref: string;
+    latitude: number;
+    longitude: number;
+    city: string;
+    country: string;
+    alerts: number;
+    is_simulated: boolean;
+  }>;
   arcs: Array<{
     id: string;
     from: [number, number];
@@ -313,7 +345,10 @@ export interface ThreatMapData {
     max_risk: number;
   }>;
   by_asset: Array<{ asset_ref: string; count: number }>;
+  by_category?: Array<{ category: string; count: number }>;
   by_severity: Record<string, number>;
+  history?: Array<{ bucket: string; count: number }>;
+  recent_critical?: ThreatMapFeedItem[];
 }
 
 export interface CopilotStatus {

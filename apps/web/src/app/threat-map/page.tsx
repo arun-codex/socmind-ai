@@ -3,7 +3,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import * as maplibregl from "maplibre-gl";
-import type { StyleSpecification, MapLayerMouseEvent } from "maplibre-gl";
+import type { MapLayerMouseEvent, StyleSpecification } from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
 import {
   Activity,
@@ -20,15 +20,19 @@ import {
   Pause,
   Play,
   RefreshCw,
+  RotateCcw,
+  Search,
   ShieldAlert,
   Sparkles,
+  Target,
   X,
 } from "lucide-react";
 import { api } from "@/lib/api";
-import type { SeverityLevel, ThreatMapData, ThreatMapMarker } from "@/lib/types";
+import type { SeverityLevel, ThreatMapData, ThreatMapFeedItem } from "@/lib/types";
 import { formatUtcTime, titleCase } from "@/lib/utils";
 import { useSocStore } from "@/store/use-soc-store";
 import { useTheme } from "@/components/theme-provider";
+import { useInfraStream } from "@/components/infra/use-infra-stream";
 import { AnimatedCounter } from "@/components/ui/animated-counter";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -37,15 +41,38 @@ const SEVERITY_COLORS: Record<SeverityLevel, string> = {
   critical: "#F43F5E",
   high: "#F97316",
   medium: "#F59E0B",
-  low: "#10B981",
-  informational: "#3B82F6",
+  low: "#3B82F6",
+  informational: "#64748B",
 };
+
+const CATEGORY_LABELS: Record<string, string> = {
+  ssh_brute_force: "SSH Brute Force",
+  password_spray: "Password Spray",
+  suspicious_auth: "Suspicious Auth",
+  firewall_block: "Firewall Block",
+  web_suspicious: "Suspicious Web",
+  detection_rule: "Detection Rule",
+};
+
+type TimeRangeKey = "15m" | "1h" | "24h" | "7d" | "all";
+
+function rangeToFromIso(range: TimeRangeKey): string | undefined {
+  if (range === "all") return undefined;
+  const ms: Record<Exclude<TimeRangeKey, "all">, number> = {
+    "15m": 15 * 60_000,
+    "1h": 60 * 60_000,
+    "24h": 24 * 60 * 60_000,
+    "7d": 7 * 24 * 60 * 60_000,
+  };
+  return new Date(Date.now() - ms[range]).toISOString();
+}
 
 function SeverityIcon({ severity }: { severity: SeverityLevel }) {
   if (severity === "critical") return <AlertOctagon className="h-3.5 w-3.5 text-rose-500" />;
   if (severity === "high") return <AlertTriangle className="h-3.5 w-3.5 text-orange-500" />;
   if (severity === "medium") return <ShieldAlert className="h-3.5 w-3.5 text-amber-500" />;
-  return <Info className="h-3.5 w-3.5 text-emerald-500" />;
+  if (severity === "low") return <Info className="h-3.5 w-3.5 text-blue-500" />;
+  return <Info className="h-3.5 w-3.5 text-slate-500" />;
 }
 
 function buildMapStyle(theme: "light" | "dark", visualMode: "standard" | "soc"): StyleSpecification {
@@ -96,8 +123,16 @@ export default function ThreatMapPage() {
 
   const [data, setData] = useState<ThreatMapData | null>(null);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  const [timeRange, setTimeRange] = useState<TimeRangeKey>("all");
   const [severityFilter, setSeverityFilter] = useState<string>("");
+  const [categoryFilter, setCategoryFilter] = useState<string>("");
   const [regionFilter, setRegionFilter] = useState<string>("");
+  const [countryFilter, setCountryFilter] = useState<string>("");
+  const [assetFilter, setAssetFilter] = useState<string>("");
+  const [sourceIpQuery, setSourceIpQuery] = useState<string>("");
+
   const [visualMode, setVisualMode] = useState<"standard" | "soc">("soc");
   const [showHeatmap, setShowHeatmap] = useState(false);
   const [showArcs, setShowArcs] = useState(true);
@@ -105,54 +140,96 @@ export default function ThreatMapPage() {
   const [fullscreen, setFullscreen] = useState(false);
   const [playbackPct, setPlaybackPct] = useState(100);
   const [playingBack, setPlayingBack] = useState(false);
-  const [selectedMarker, setSelectedMarker] = useState<ThreatMapMarker | null>(null);
+  const [playbackSpeed, setPlaybackSpeed] = useState<number>(1);
+  const [selectedThreat, setSelectedThreat] = useState<ThreatMapFeedItem | null>(null);
   const [mapError, setMapError] = useState<string | null>(null);
+  const [reducedMotion, setReducedMotion] = useState(false);
 
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
-  const markersRef = useRef<ThreatMapMarker[]>([]);
+  const popupRef = useRef<maplibregl.Popup | null>(null);
+  const feedRef = useRef<ThreatMapFeedItem[]>([]);
+  const countriesByCodeRef = useRef<Record<string, { alerts: number; critical: number; name: string }>>({});
   const syncRef = useRef<(m: maplibregl.Map) => void>(() => {});
+  const reqIdRef = useRef(0);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || !window.matchMedia) return;
+    const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
+    setReducedMotion(mq.matches);
+    const onChange = (e: MediaQueryListEvent) => setReducedMotion(e.matches);
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
 
   const loadMap = useCallback(async () => {
+    const myId = ++reqIdRef.current;
     try {
       const res = await api.getThreatMap({
         data_mode: dataMode,
         severity: severityFilter || undefined,
+        category: categoryFilter || undefined,
         region: regionFilter || undefined,
+        country: countryFilter || undefined,
+        asset: assetFilter || undefined,
+        source_ip: sourceIpQuery.trim() || undefined,
+        from: rangeToFromIso(timeRange),
       });
+      if (myId !== reqIdRef.current) return;
       setData(res);
-    } catch {
-      // Keep prior state if transient network failure occurs
+      setError(null);
+    } catch (err) {
+      if (myId !== reqIdRef.current) return;
+      setError(err instanceof Error ? err.message : "Failed to load threat map telemetry.");
     } finally {
-      setLoading(false);
+      if (myId === reqIdRef.current) setLoading(false);
     }
-  }, [dataMode, regionFilter, severityFilter]);
+  }, [assetFilter, categoryFilter, countryFilter, dataMode, regionFilter, severityFilter, sourceIpQuery, timeRange]);
 
   useEffect(() => {
     setLoading(true);
-    loadMap();
+    void loadMap();
   }, [loadMap]);
+
+  // Authenticated SSE trigger with 5s polling fallback
+  const stream = useInfraStream(() => {
+    if (liveRefresh) void loadMap();
+  });
 
   useEffect(() => {
     if (!liveRefresh) return;
-    const id = window.setInterval(loadMap, 5000);
+    const id = window.setInterval(() => void loadMap(), 5000);
     return () => window.clearInterval(id);
   }, [liveRefresh, loadMap]);
 
-  // Historical playback scrub timer
+  // Historical playback scrub timer with speed control
   useEffect(() => {
     if (!playingBack) return;
+    const intervalMs = Math.max(180, Math.round(800 / playbackSpeed));
     const id = window.setInterval(() => {
       setPlaybackPct((prev) => {
         if (prev >= 100) {
           setPlayingBack(false);
           return 100;
         }
-        return Math.min(100, prev + 10);
+        return Math.min(100, prev + 5);
       });
-    }, 800);
+    }, intervalMs);
     return () => window.clearInterval(id);
-  }, [playingBack]);
+  }, [playingBack, playbackSpeed]);
+
+  const combinedFeed = useMemo<ThreatMapFeedItem[]>(() => {
+    const located = data?.markers || [];
+    const unlocated = data?.unlocated_feed || [];
+    const seen = new Set<string>();
+    const out: ThreatMapFeedItem[] = [];
+    for (const item of [...located, ...unlocated]) {
+      if (seen.has(item.alert_id)) continue;
+      seen.add(item.alert_id);
+      out.push(item);
+    }
+    return out.sort((a, b) => b.window_start.localeCompare(a.window_start));
+  }, [data?.markers, data?.unlocated_feed]);
 
   const visibleMarkers = useMemo(() => {
     const all = data?.markers || [];
@@ -162,13 +239,31 @@ export default function ThreatMapPage() {
     return sorted.slice(0, take);
   }, [data?.markers, playbackPct]);
 
-  markersRef.current = visibleMarkers;
+  feedRef.current = combinedFeed;
+
+  const countriesMap: Record<string, { alerts: number; critical: number; name: string }> = {};
+  for (const c of data?.countries || []) {
+    countriesMap[c.country_code.toUpperCase()] = { alerts: c.alerts, critical: c.critical, name: c.country_name };
+  }
+  countriesByCodeRef.current = countriesMap;
 
   const visibleArcs = useMemo(() => {
     if (!showArcs || !data?.arcs) return [];
-      const markerIds = new Set(visibleMarkers.map((m) => m.alert_id));
+    const markerIds = new Set(visibleMarkers.map((m) => m.alert_id));
     return data.arcs.filter((a) => markerIds.has(a.id));
   }, [data?.arcs, showArcs, visibleMarkers]);
+
+  const resetFilters = () => {
+    setTimeRange("all");
+    setSeverityFilter("");
+    setCategoryFilter("");
+    setRegionFilter("");
+    setCountryFilter("");
+    setAssetFilter("");
+    setSourceIpQuery("");
+    setPlaybackPct(100);
+    setPlayingBack(false);
+  };
 
   const syncDataLayers = useCallback(
     (map: maplibregl.Map) => {
@@ -182,10 +277,23 @@ export default function ThreatMapPage() {
           id: m.alert_id,
           risk: m.risk,
           severity: m.severity,
-          color: SEVERITY_COLORS[m.severity] || "#3B82F6",
+          color: SEVERITY_COLORS[m.severity] || "#64748B",
           asset_ref: m.asset_ref,
           city: m.city || "",
           country_name: m.country_name || "",
+        },
+      }));
+
+      const destFeatures = (data?.destination_assets || []).map((d) => ({
+        type: "Feature" as const,
+        geometry: {
+          type: "Point" as const,
+          coordinates: [d.longitude, d.latitude] as [number, number],
+        },
+        properties: {
+          asset_ref: d.asset_ref,
+          city: d.city,
+          alerts: d.alerts,
         },
       }));
 
@@ -197,42 +305,26 @@ export default function ThreatMapPage() {
         },
         properties: {
           id: a.id,
-          color: SEVERITY_COLORS[a.severity] || "#3B82F6",
+          color: SEVERITY_COLORS[a.severity] || "#64748B",
         },
       }));
 
       const alertGeo = { type: "FeatureCollection" as const, features: markerFeatures };
+      const destGeo = { type: "FeatureCollection" as const, features: destFeatures };
       const arcGeo = { type: "FeatureCollection" as const, features: arcFeatures };
 
-      if (!map.getSource("soc-alerts")) {
-        map.addSource("soc-alerts", {
-          type: "geojson",
-          data: alertGeo,
-          cluster: true,
-          clusterMaxZoom: 5,
-          clusterRadius: 42,
-        });
-      } else {
-        (map.getSource("soc-alerts") as maplibregl.GeoJSONSource).setData(alertGeo);
-      }
+      const upsertSource = (id: string, geo: GeoJSON.FeatureCollection, extra?: Partial<maplibregl.GeoJSONSourceSpecification>) => {
+        if (!map.getSource(id)) {
+          map.addSource(id, { type: "geojson", data: geo, ...extra });
+        } else {
+          (map.getSource(id) as maplibregl.GeoJSONSource).setData(geo);
+        }
+      };
 
-      if (!map.getSource("soc-alerts-raw")) {
-        map.addSource("soc-alerts-raw", {
-          type: "geojson",
-          data: alertGeo,
-        });
-      } else {
-        (map.getSource("soc-alerts-raw") as maplibregl.GeoJSONSource).setData(alertGeo);
-      }
-
-      if (!map.getSource("soc-arcs")) {
-        map.addSource("soc-arcs", {
-          type: "geojson",
-          data: arcGeo,
-        });
-      } else {
-        (map.getSource("soc-arcs") as maplibregl.GeoJSONSource).setData(arcGeo);
-      }
+      upsertSource("soc-alerts", alertGeo, { cluster: true, clusterMaxZoom: 5, clusterRadius: 42 });
+      upsertSource("soc-alerts-raw", alertGeo);
+      upsertSource("soc-destinations", destGeo);
+      upsertSource("soc-arcs", arcGeo);
 
       if (!map.getLayer("soc-arcs-line")) {
         map.addLayer({
@@ -241,13 +333,13 @@ export default function ThreatMapPage() {
           source: "soc-arcs",
           paint: {
             "line-color": ["get", "color"],
-            "line-width": 1.6,
-            "line-opacity": showArcs ? 0.55 : 0,
-            "line-dasharray": [2, 2],
+            "line-width": 1.75,
+            "line-opacity": showArcs ? 0.6 : 0,
+            "line-dasharray": reducedMotion ? [1, 0] : [2, 2],
           },
         });
       } else {
-        map.setPaintProperty("soc-arcs-line", "line-opacity", showArcs ? 0.55 : 0);
+        map.setPaintProperty("soc-arcs-line", "line-opacity", showArcs ? 0.6 : 0);
       }
 
       if (!map.getLayer("soc-heatmap")) {
@@ -266,7 +358,7 @@ export default function ThreatMapPage() {
               ["linear"],
               ["heatmap-density"],
               0,
-              "rgba(37, 99, 235, 0)",
+              "rgba(59, 130, 246, 0)",
               0.3,
               "rgba(59, 130, 246, 0.5)",
               0.6,
@@ -278,6 +370,20 @@ export default function ThreatMapPage() {
         });
       } else {
         map.setLayoutProperty("soc-heatmap", "visibility", showHeatmap ? "visible" : "none");
+      }
+
+      if (!map.getLayer("soc-destinations-ring")) {
+        map.addLayer({
+          id: "soc-destinations-ring",
+          type: "circle",
+          source: "soc-destinations",
+          paint: {
+            "circle-color": "transparent",
+            "circle-radius": 10,
+            "circle-stroke-width": 2,
+            "circle-stroke-color": "#0EA5E9",
+          },
+        });
       }
 
       if (!map.getLayer("soc-clusters")) {
@@ -306,9 +412,7 @@ export default function ThreatMapPage() {
             "text-field": "{point_count_abbreviated}",
             "text-size": 12,
           },
-          paint: {
-            "text-color": "#FFFFFF",
-          },
+          paint: { "text-color": "#FFFFFF" },
         });
       }
 
@@ -341,13 +445,11 @@ export default function ThreatMapPage() {
         });
       }
     },
-    [showArcs, showHeatmap, visibleArcs, visibleMarkers]
+    [data?.destination_assets, reducedMotion, showArcs, showHeatmap, visibleArcs, visibleMarkers]
   );
 
-  // Initialize MapLibre once
   useEffect(() => {
     if (!mapContainerRef.current || mapRef.current) return;
-
     try {
       maplibregl.setWorkerUrl("/geo/maplibre-gl-worker.mjs");
       const map = new maplibregl.Map({
@@ -359,17 +461,16 @@ export default function ThreatMapPage() {
       });
 
       map.addControl(new maplibregl.NavigationControl({ showCompass: false }), "top-right");
+      const popup = new maplibregl.Popup({ closeButton: false, closeOnClick: false, maxWidth: "240px" });
+      popupRef.current = popup;
 
-      map.on("load", () => {
-        syncRef.current(map);
-      });
+      map.on("load", () => syncRef.current(map));
 
       map.on("click", "soc-unclustered-point", (e: MapLayerMouseEvent) => {
-        const feat = e.features?.[0];
-        const alertId = feat?.properties?.id;
+        const alertId = e.features?.[0]?.properties?.id;
         if (!alertId) return;
-        const found = markersRef.current.find((m) => m.alert_id === alertId);
-        if (found) setSelectedMarker(found);
+        const found = feedRef.current.find((m) => m.alert_id === alertId);
+        if (found) setSelectedThreat(found);
       });
 
       map.on("click", "soc-clusters", async (e: MapLayerMouseEvent) => {
@@ -381,12 +482,29 @@ export default function ThreatMapPage() {
         try {
           const zoom = await src.getClusterExpansionZoom(clusterId);
           const geom = features[0].geometry as GeoJSON.Point;
-          map.easeTo({ center: geom.coordinates as [number, number], zoom });
+          map.easeTo({ center: geom.coordinates as [number, number], zoom, duration: reducedMotion ? 0 : 400 });
         } catch {
           // ignore
         }
       });
 
+      map.on("mousemove", "countries-fill", (e: MapLayerMouseEvent) => {
+        const props = e.features?.[0]?.properties || {};
+        const name = String(props.name || props.NAME || props.ADMIN || "");
+        const iso = String(props.iso_a2 || props.ISO_A2 || props.id || "").toUpperCase();
+        if (!name) {
+          popup.remove();
+          return;
+        }
+        const stat = countriesByCodeRef.current[iso];
+        const detail = stat ? `${stat.alerts} alert(s), ${stat.critical} critical` : "0 observed alerts";
+        popup
+          .setLngLat(e.lngLat)
+          .setHTML(`<div style="font-size:11px;line-height:1.3"><strong>${name}</strong><div>${detail}</div></div>`)
+          .addTo(map);
+      });
+
+      map.on("mouseleave", "countries-fill", () => popup.remove());
       map.on("mouseenter", "soc-unclustered-point", () => {
         map.getCanvas().style.cursor = "pointer";
       });
@@ -394,7 +512,7 @@ export default function ThreatMapPage() {
         map.getCanvas().style.cursor = "";
       });
       map.on("error", () => {
-        // Non-fatal style/tile warnings should not crash the page
+        // Ignore transient style warnings
       });
 
       mapRef.current = map;
@@ -404,6 +522,8 @@ export default function ThreatMapPage() {
     }
 
     return () => {
+      popupRef.current?.remove();
+      popupRef.current = null;
       if (mapRef.current) {
         mapRef.current.remove();
         mapRef.current = null;
@@ -414,17 +534,13 @@ export default function ThreatMapPage() {
 
   syncRef.current = syncDataLayers;
 
-  // Sync style when theme or visualMode changes
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
     map.setStyle(buildMapStyle(resolved, visualMode));
-    map.once("style.load", () => {
-      syncRef.current(map);
-    });
+    map.once("style.load", () => syncRef.current(map));
   }, [resolved, visualMode]);
 
-  // Sync GeoJSON data layers when filters/markers/toggles update
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
@@ -443,19 +559,25 @@ export default function ThreatMapPage() {
   }, [fullscreen]);
 
   const summary = data?.summary || {
+    total_alerts: 0,
     geolocated_alerts: 0,
     countries_represented: 0,
+    critical_threats: 0,
+    high_threats: 0,
     active_critical_alerts: 0,
     unique_source_ips: 0,
+    monitored_assets: 0,
     unlocated_events: 0,
   };
 
+  const maxHistory = Math.max(1, ...(data?.history || []).map((h) => h.count));
+
   return (
-    <div className={fullscreen ? "fixed inset-0 z-50 overflow-y-auto bg-[var(--bg)] p-4 sm:p-6" : "space-y-6"}>
+    <div className={fullscreen ? "fixed inset-0 z-50 overflow-y-auto bg-[var(--bg)] p-4 sm:p-6" : "space-y-5"}>
       {/* Header & Controls */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <h1 className="text-lg font-semibold text-[var(--ink)]">Live Threat Intelligence Map</h1>
             <span
               className={`rounded-full px-2.5 py-0.5 text-[11px] font-medium ${
@@ -466,11 +588,15 @@ export default function ThreatMapPage() {
             >
               {dataMode === "demo" ? "Demo Mode · Simulated Geo" : "Live Mode · Approximate GeoIP"}
             </span>
+            <span className="rounded-full border border-[var(--border)] px-2 py-0.5 text-[11px] text-[var(--muted)]">
+              Stream: <strong className={stream.status === "connected" ? "text-emerald-500" : "text-amber-500"}>{stream.status}</strong>
+            </span>
           </div>
           <p className="mt-1 text-xs text-[var(--muted)]">
             {dataMode === "demo"
-              ? "Demonstration alerts carry explicit synthetic geographic metadata mapped from RFC 5737 test ranges."
-              : "IP geolocation is approximate and optional; private or unlocated IPs remain outside coordinate plotting."}
+              ? "Synthetic demonstration alerts mapped from RFC 5737 test ranges. Not live attacker traffic."
+              : "IP geolocation is approximate and does not establish attacker identity or physical location. Private IPs and ordinary metrics are excluded from trajectories."}
+            {data?.updated_at && ` · Updated ${new Date(data.updated_at).toLocaleTimeString()}`}
           </p>
         </div>
 
@@ -508,7 +634,15 @@ export default function ThreatMapPage() {
             {liveRefresh ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
             {liveRefresh ? "Live On" : "Paused"}
           </Button>
-          <Button variant="default" size="sm" onClick={loadMap}>
+          <Button
+            variant="default"
+            size="sm"
+            aria-label="Reset map view"
+            onClick={() => mapRef.current?.easeTo({ center: [12, 22], zoom: 1.45, duration: reducedMotion ? 0 : 400 })}
+          >
+            <RotateCcw className="h-3.5 w-3.5" />
+          </Button>
+          <Button variant="default" size="sm" aria-label="Refresh threat map" onClick={() => void loadMap()}>
             <RefreshCw className="h-3.5 w-3.5" />
           </Button>
           <Button variant="default" size="sm" onClick={() => setFullscreen((v) => !v)} aria-label="Toggle fullscreen map">
@@ -517,45 +651,59 @@ export default function ThreatMapPage() {
         </div>
       </div>
 
-      {/* Top KPI Row */}
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+      {error && (
+        <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-4 py-2.5 text-xs text-rose-500">
+          {error}
+        </div>
+      )}
+
+      {/* 6 Authoritative KPI Cards */}
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
         <Card>
-          <CardContent className="p-4">
-            <div className="text-xs text-[var(--muted)]">Geolocated Alerts</div>
+          <CardContent className="p-3.5">
+            <div className="text-[11px] text-[var(--muted)]">Total Observed Events</div>
             <div className="mt-1 text-2xl font-semibold tabular-nums text-[var(--ink)]">
-              <AnimatedCounter value={summary.geolocated_alerts} />
+              <AnimatedCounter value={summary.total_alerts ?? summary.geolocated_alerts + summary.unlocated_events} />
             </div>
           </CardContent>
         </Card>
         <Card>
-          <CardContent className="p-4">
-            <div className="text-xs text-[var(--muted)]">Countries Represented</div>
-            <div className="mt-1 text-2xl font-semibold tabular-nums text-[var(--ink)]">
-              <AnimatedCounter value={summary.countries_represented} />
-            </div>
-          </CardContent>
-        </Card>
-        <Card>
-          <CardContent className="p-4">
-            <div className="text-xs text-[var(--muted)]">Active Critical Alerts</div>
+          <CardContent className="p-3.5">
+            <div className="text-[11px] text-[var(--muted)]">Critical Threats</div>
             <div className="mt-1 text-2xl font-semibold tabular-nums text-rose-500">
-              <AnimatedCounter value={summary.active_critical_alerts} />
+              <AnimatedCounter value={summary.critical_threats ?? summary.active_critical_alerts} />
             </div>
           </CardContent>
         </Card>
         <Card>
-          <CardContent className="p-4">
-            <div className="text-xs text-[var(--muted)]">Unique Source IPs</div>
+          <CardContent className="p-3.5">
+            <div className="text-[11px] text-[var(--muted)]">High-Severity Threats</div>
+            <div className="mt-1 text-2xl font-semibold tabular-nums text-orange-500">
+              <AnimatedCounter value={summary.high_threats ?? data?.by_severity?.high ?? 0} />
+            </div>
+          </CardContent>
+        </Card>
+        <Card>
+          <CardContent className="p-3.5">
+            <div className="text-[11px] text-[var(--muted)]">Unique Source IPs</div>
             <div className="mt-1 text-2xl font-semibold tabular-nums text-[var(--ink)]">
               <AnimatedCounter value={summary.unique_source_ips} />
             </div>
           </CardContent>
         </Card>
         <Card>
-          <CardContent className="p-4">
-            <div className="text-xs text-[var(--muted)]">Events Without Geo</div>
-            <div className="mt-1 text-2xl font-semibold tabular-nums text-[var(--muted)]">
-              <AnimatedCounter value={summary.unlocated_events} />
+          <CardContent className="p-3.5">
+            <div className="text-[11px] text-[var(--muted)]">Source Countries</div>
+            <div className="mt-1 text-2xl font-semibold tabular-nums text-[var(--ink)]">
+              <AnimatedCounter value={summary.countries_represented} />
+            </div>
+          </CardContent>
+        </Card>
+        <Card>
+          <CardContent className="p-3.5">
+            <div className="text-[11px] text-[var(--muted)]">Monitored Assets</div>
+            <div className="mt-1 text-2xl font-semibold tabular-nums text-[var(--ink)]">
+              <AnimatedCounter value={summary.monitored_assets ?? data?.by_asset?.length ?? 0} />
             </div>
           </CardContent>
         </Card>
@@ -565,6 +713,18 @@ export default function ThreatMapPage() {
       <Card>
         <CardContent className="flex flex-wrap items-center justify-between gap-3 p-3">
           <div className="flex flex-wrap items-center gap-2">
+            <select
+              aria-label="Filter time range"
+              value={timeRange}
+              onChange={(e) => setTimeRange(e.target.value as TimeRangeKey)}
+              className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1.5 text-xs text-[var(--ink)]"
+            >
+              <option value="all">All time</option>
+              <option value="15m">Last 15 min</option>
+              <option value="1h">Last hour</option>
+              <option value="24h">Last 24 hours</option>
+              <option value="7d">Last 7 days</option>
+            </select>
             <select
               aria-label="Filter severity"
               value={severityFilter}
@@ -576,6 +736,20 @@ export default function ThreatMapPage() {
               <option value="high">High</option>
               <option value="medium">Medium</option>
               <option value="low">Low</option>
+              <option value="informational">Informational</option>
+            </select>
+            <select
+              aria-label="Filter category"
+              value={categoryFilter}
+              onChange={(e) => setCategoryFilter(e.target.value)}
+              className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1.5 text-xs text-[var(--ink)]"
+            >
+              <option value="">All categories</option>
+              {Object.entries(CATEGORY_LABELS).map(([k, label]) => (
+                <option key={k} value={k}>
+                  {label}
+                </option>
+              ))}
             </select>
             <select
               aria-label="Filter region"
@@ -589,26 +763,67 @@ export default function ThreatMapPage() {
               <option value="APAC">Asia-Pacific</option>
               <option value="SA">South America</option>
             </select>
+            <input
+              type="text"
+              aria-label="Filter country code"
+              placeholder="Country (e.g. DE)"
+              value={countryFilter}
+              onChange={(e) => setCountryFilter(e.target.value.toUpperCase().slice(0, 2))}
+              className="w-28 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1.5 text-xs text-[var(--ink)]"
+            />
+            <input
+              type="text"
+              aria-label="Filter destination asset"
+              placeholder="Asset"
+              value={assetFilter}
+              onChange={(e) => setAssetFilter(e.target.value)}
+              className="w-28 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1.5 text-xs text-[var(--ink)]"
+            />
+            <div className="relative">
+              <Search className="pointer-events-none absolute left-2 top-2 h-3 w-3 text-[var(--muted)]" />
+              <input
+                type="text"
+                aria-label="Search source IP"
+                placeholder="Source IP..."
+                value={sourceIpQuery}
+                onChange={(e) => setSourceIpQuery(e.target.value)}
+                className="w-32 rounded-lg border border-[var(--border)] bg-[var(--surface)] py-1.5 pl-6 pr-2 text-xs text-[var(--ink)]"
+              />
+            </div>
+            <Button variant="ghost" size="sm" onClick={resetFilters}>
+              Reset
+            </Button>
           </div>
 
-          <div className="flex flex-wrap items-center gap-3 text-xs">
-            <span className="text-[var(--muted)]">Playback window:</span>
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span className="text-[var(--muted)]">Playback:</span>
             <input
               type="range"
-              min={10}
+              min={5}
               max={100}
-              step={10}
+              step={5}
               value={playbackPct}
               onChange={(e) => setPlaybackPct(Number(e.target.value))}
               aria-label="Historical playback scrubber"
-              className="w-32 accent-[var(--primary)]"
+              className="w-28 accent-[var(--primary)]"
             />
-            <span className="w-10 tabular-nums text-[var(--ink)]">{playbackPct}%</span>
+            <span className="w-9 tabular-nums text-[var(--ink)]">{playbackPct}%</span>
+            <select
+              aria-label="Playback speed"
+              value={playbackSpeed}
+              onChange={(e) => setPlaybackSpeed(Number(e.target.value))}
+              className="rounded-md border border-[var(--border)] bg-[var(--surface)] px-1.5 py-1 text-[11px]"
+            >
+              <option value={0.5}>0.5x</option>
+              <option value={1}>1x</option>
+              <option value={2}>2x</option>
+              <option value={4}>4x</option>
+            </select>
             <Button
               variant="default"
               size="sm"
               onClick={() => {
-                if (!playingBack && playbackPct >= 100) setPlaybackPct(10);
+                if (!playingBack && playbackPct >= 100) setPlaybackPct(5);
                 setPlayingBack((v) => !v);
               }}
             >
@@ -619,10 +834,10 @@ export default function ThreatMapPage() {
         </CardContent>
       </Card>
 
-      {/* Main Map + Right Analytics Panel */}
+      {/* Main Map + Right Panels */}
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
         <Card className="relative overflow-hidden xl:col-span-8">
-          <div className="relative h-[430px] w-full sm:h-[490px]">
+          <div className="relative h-[430px] w-full sm:h-[500px]">
             {mapError ? (
               <div className="flex h-full flex-col items-center justify-center p-6 text-center">
                 <Globe2 className="h-10 w-10 text-[var(--muted)]" />
@@ -635,12 +850,16 @@ export default function ThreatMapPage() {
 
             {/* Legend Overlay */}
             <div className="pointer-events-auto absolute bottom-3 left-3 flex flex-wrap items-center gap-3 rounded-xl border border-[var(--border)] bg-[var(--surface)]/90 px-3 py-1.5 text-[11px] backdrop-blur-md">
-              {(["critical", "high", "medium", "low"] as SeverityLevel[]).map((sev) => (
+              {(["critical", "high", "medium", "low", "informational"] as SeverityLevel[]).map((sev) => (
                 <span key={sev} className="flex items-center gap-1.5 text-[var(--ink)]">
                   <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: SEVERITY_COLORS[sev] }} />
                   {titleCase(sev)}
                 </span>
               ))}
+              <span className="flex items-center gap-1.5 text-[var(--muted)]">
+                <span className="h-2.5 w-2.5 rounded-full border-2 border-sky-500" />
+                Target Asset
+              </span>
             </div>
 
             {loading && (
@@ -651,20 +870,19 @@ export default function ThreatMapPage() {
           </div>
         </Card>
 
-        {/* Right Side Panel */}
         <div className="space-y-4 xl:col-span-4">
           <Card>
             <CardHeader className="pb-2">
               <CardTitle className="flex items-center gap-2 text-sm">
                 <Layers className="h-4 w-4 text-[var(--primary)]" />
-                Severity Breakdown
+                Severity Distribution
               </CardTitle>
             </CardHeader>
-            <CardContent className="space-y-2 text-xs">
-              {(["critical", "high", "medium", "low"] as SeverityLevel[]).map((sev) => {
+            <CardContent className="space-y-1.5 text-xs">
+              {(["critical", "high", "medium", "low", "informational"] as SeverityLevel[]).map((sev) => {
                 const count = data?.by_severity?.[sev] || 0;
                 return (
-                  <div key={sev} className="flex items-center justify-between rounded-lg bg-[var(--elevated)] px-3 py-2">
+                  <div key={sev} className="flex items-center justify-between rounded-lg bg-[var(--elevated)] px-3 py-1.5">
                     <span className="flex items-center gap-2 font-medium text-[var(--ink)]">
                       <SeverityIcon severity={sev} />
                       {titleCase(sev)}
@@ -679,18 +897,39 @@ export default function ThreatMapPage() {
           <Card>
             <CardHeader className="pb-2">
               <CardTitle className="flex items-center gap-2 text-sm">
-                <Activity className="h-4 w-4 text-[var(--primary)]" />
-                Most Affected Assets
+                <Target className="h-4 w-4 text-[var(--primary)]" />
+                Threat Categories
               </CardTitle>
             </CardHeader>
-            <CardContent className="space-y-2 text-xs">
-              {(data?.by_asset || []).length === 0 ? (
-                <p className="text-[var(--muted)]">No geolocated asset activity in this mode.</p>
+            <CardContent className="space-y-1.5 text-xs">
+              {(data?.by_category || []).length === 0 ? (
+                <p className="text-[var(--muted)]">No categorized security events in current filter.</p>
               ) : (
-                data?.by_asset.map((a) => (
-                  <div key={a.asset_ref} className="flex items-center justify-between rounded-lg border border-[var(--border)] px-3 py-2">
+                data?.by_category?.map((c) => (
+                  <div key={c.category} className="flex items-center justify-between rounded-lg border border-[var(--border)] px-3 py-1.5">
+                    <span className="text-[var(--ink)]">{CATEGORY_LABELS[c.category] || c.category}</span>
+                    <span className="tabular-nums text-[var(--muted)]">{c.count}</span>
+                  </div>
+                ))
+              )}
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader className="pb-2">
+              <CardTitle className="flex items-center gap-2 text-sm">
+                <Activity className="h-4 w-4 text-[var(--primary)]" />
+                Most Targeted Assets
+              </CardTitle>
+            </CardHeader>
+            <CardContent className="space-y-1.5 text-xs">
+              {(data?.by_asset || []).length === 0 ? (
+                <p className="text-[var(--muted)]">No targeted assets in this mode.</p>
+              ) : (
+                data?.by_asset.slice(0, 6).map((a) => (
+                  <div key={a.asset_ref} className="flex items-center justify-between rounded-lg border border-[var(--border)] px-3 py-1.5">
                     <span className="font-mono text-[var(--ink)]">{a.asset_ref}</span>
-                    <span className="tabular-nums text-[var(--muted)]">{a.count} alerts</span>
+                    <span className="tabular-nums text-[var(--muted)]">{a.count}</span>
                   </div>
                 ))
               )}
@@ -699,104 +938,58 @@ export default function ThreatMapPage() {
         </div>
       </div>
 
-      {/* Selected Marker Detail Panel */}
-      {selectedMarker && (
-        <Card className="border-[var(--primary)]/40">
-          <CardHeader className="flex flex-row items-center justify-between pb-2">
-            <CardTitle className="flex items-center gap-2 text-sm">
-              <MapPin className="h-4 w-4 text-[var(--primary)]" />
-              Selected Alert Location · <span className="font-mono">{selectedMarker.alert_id}</span>
-            </CardTitle>
-            <button
-              type="button"
-              onClick={() => setSelectedMarker(null)}
-              className="rounded-md p-1 text-[var(--muted)] hover:bg-[var(--elevated)]"
-              aria-label="Close marker details"
-            >
-              <X className="h-4 w-4" />
-            </button>
-          </CardHeader>
-          <CardContent className="grid grid-cols-1 gap-4 text-xs sm:grid-cols-2 lg:grid-cols-4">
-            <div>
-              <div className="text-[var(--muted)]">Approximate Location</div>
-              <div className="mt-1 font-medium text-[var(--ink)]">
-                {[selectedMarker.city, selectedMarker.country_name].filter(Boolean).join(", ") || "Unknown"}
-              </div>
-              <div className="mt-0.5 text-[11px] text-[var(--muted)]">
-                {selectedMarker.is_simulated ? "Simulated Demo Location" : `Provider: ${selectedMarker.provider}`}
-              </div>
+      {/* Security Event History Mini Chart */}
+      <Card>
+        <CardHeader className="pb-2">
+          <CardTitle className="text-sm">Security Event History</CardTitle>
+        </CardHeader>
+        <CardContent>
+          {(data?.history || []).length === 0 ? (
+            <p className="text-xs text-[var(--muted)]">
+              No security event history recorded in {dataMode} mode for the selected filters.
+            </p>
+          ) : (
+            <div className="flex h-20 items-end gap-1.5 overflow-x-auto pt-2">
+              {data?.history?.map((h) => (
+                <div key={h.bucket} className="flex min-w-[18px] flex-1 flex-col items-center gap-1" title={`${h.bucket}: ${h.count}`}>
+                  <div
+                    className="w-full rounded-t bg-[var(--primary)]/80"
+                    style={{ height: `${Math.max(6, Math.round((h.count / maxHistory) * 56))}px` }}
+                  />
+                  <span className="text-[9px] text-[var(--muted)]">{h.bucket.slice(11, 16)}</span>
+                </div>
+              ))}
             </div>
-            <div>
-              <div className="text-[var(--muted)]">Source IP & Target Asset</div>
-              <div className="mt-1 font-mono text-[var(--ink)]">{selectedMarker.source_ip}</div>
-              <div className="mt-0.5 text-[var(--muted)]">Asset: {selectedMarker.asset_ref}</div>
-            </div>
-            <div>
-              <div className="text-[var(--muted)]">Severity & Risk Score</div>
-              <div className="mt-1 flex items-center gap-2">
-                <SeverityIcon severity={selectedMarker.severity} />
-                <span className="font-medium text-[var(--ink)]">
-                  {titleCase(selectedMarker.severity)} · Risk {selectedMarker.risk}
-                </span>
-              </div>
-              <div className="mt-0.5 text-[var(--muted)]">
-                Rules: {selectedMarker.rule_ids.join(", ") || "None"} · {formatUtcTime(selectedMarker.window_start)}
-              </div>
-            </div>
-            <div className="flex flex-wrap items-center gap-2 sm:justify-end">
-              <Link href="/alerts">
-                <Button variant="default" size="sm">
-                  View Alert
-                </Button>
-              </Link>
-              <Button
-                variant="primary"
-                size="sm"
-                onClick={() =>
-                  openCopilot({
-                    type: "alert",
-                    id: selectedMarker.alert_id,
-                    label: `${selectedMarker.asset_ref} (${selectedMarker.source_ip})`,
-                    initialPrompt: `Explain alert ${selectedMarker.alert_id} originating near ${selectedMarker.city || "unknown"} (${selectedMarker.source_ip}) targeting ${selectedMarker.asset_ref}.`,
-                  })
-                }
-              >
-                <Sparkles className="h-3.5 w-3.5" />
-                Ask AI Copilot
-              </Button>
-            </div>
-          </CardContent>
-        </Card>
-      )}
+          )}
+        </CardContent>
+      </Card>
 
-      {/* Bottom Section: Countries Table + Geolocated Alerts List */}
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+      {/* Bottom Panels: Countries, Live Feed (incl. unlocated), Recent Critical */}
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
         <Card>
           <CardHeader className="pb-2">
-            <CardTitle className="text-sm">Activity by Country</CardTitle>
+            <CardTitle className="text-sm">Most Observed Countries</CardTitle>
           </CardHeader>
           <CardContent className="overflow-x-auto">
             {(data?.countries || []).length === 0 ? (
-              <p className="text-xs text-[var(--muted)]">No country statistics available in current filter.</p>
+              <p className="text-xs text-[var(--muted)]">No geolocated country statistics in current filter.</p>
             ) : (
               <table className="w-full text-left text-xs">
                 <thead className="border-b border-[var(--border)] text-[var(--muted)]">
                   <tr>
-                    <th className="py-2 pr-3 font-medium">Country</th>
-                    <th className="py-2 pr-3 font-medium">Code</th>
-                    <th className="py-2 pr-3 font-medium">Alerts</th>
-                    <th className="py-2 pr-3 font-medium">Critical</th>
-                    <th className="py-2 font-medium">Max Risk</th>
+                    <th className="py-1.5 pr-2 font-medium">Country</th>
+                    <th className="py-1.5 pr-2 font-medium">Alerts</th>
+                    <th className="py-1.5 pr-2 font-medium">Crit</th>
+                    <th className="py-1.5 font-medium">Risk</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[var(--border)]">
                   {data?.countries.map((c) => (
                     <tr key={c.country_code}>
-                      <td className="py-2 pr-3 font-medium text-[var(--ink)]">{c.country_name}</td>
-                      <td className="py-2 pr-3 font-mono text-[var(--muted)]">{c.country_code}</td>
-                      <td className="py-2 pr-3 tabular-nums">{c.alerts}</td>
-                      <td className="py-2 pr-3 tabular-nums text-rose-500">{c.critical}</td>
-                      <td className="py-2 tabular-nums font-medium">{c.max_risk}</td>
+                      <td className="py-1.5 pr-2 font-medium text-[var(--ink)]">{c.country_name} ({c.country_code})</td>
+                      <td className="py-1.5 pr-2 tabular-nums">{c.alerts}</td>
+                      <td className="py-1.5 pr-2 tabular-nums text-rose-500">{c.critical}</td>
+                      <td className="py-1.5 tabular-nums font-medium">{c.max_risk}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -807,41 +1000,48 @@ export default function ThreatMapPage() {
 
         <Card>
           <CardHeader className="pb-2">
-            <CardTitle className="text-sm">Recent Geographical Alerts ({visibleMarkers.length})</CardTitle>
+            <CardTitle className="text-sm">Live Security Event Feed ({combinedFeed.length})</CardTitle>
           </CardHeader>
           <CardContent className="max-h-72 space-y-2 overflow-y-auto text-xs">
-            {visibleMarkers.length === 0 ? (
+            {combinedFeed.length === 0 ? (
               <p className="text-[var(--muted)]">
-                No alerts with valid coordinates. Run the Demo Simulator or ingest events with public IPs + GeoIP.
+                No security events available in {dataMode} mode. Live mode never falls back to synthetic events.
               </p>
             ) : (
-              visibleMarkers.map((m) => (
+              combinedFeed.slice(0, 60).map((m) => (
                 <button
                   key={m.alert_id}
                   type="button"
                   onClick={() => {
-                    setSelectedMarker(m);
-                    mapRef.current?.easeTo({ center: [m.longitude, m.latitude], zoom: 3.5 });
+                    setSelectedThreat(m);
+                    if (m.latitude != null && m.longitude != null) {
+                      mapRef.current?.easeTo({ center: [m.longitude, m.latitude], zoom: 3.5, duration: reducedMotion ? 0 : 400 });
+                    }
                   }}
                   className="flex w-full items-center justify-between rounded-lg border border-[var(--border)] px-3 py-2 text-left transition hover:bg-[var(--elevated)]"
                 >
                   <div className="min-w-0">
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
                       <SeverityIcon severity={m.severity} />
                       <span className="truncate font-medium text-[var(--ink)]">
-                        {m.city || m.country_name || m.country_code} · {m.asset_ref}
+                        {m.city || m.country_name || m.country_code || "No Geo"} · {m.asset_ref}
                       </span>
                       {m.is_simulated && (
                         <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] text-amber-600 dark:text-amber-300">
                           Sim
                         </span>
                       )}
+                      {m.latitude == null && (
+                        <span className="rounded bg-slate-500/15 px-1.5 py-0.5 text-[10px] text-[var(--muted)]">
+                          No Geo
+                        </span>
+                      )}
                     </div>
                     <div className="mt-0.5 truncate font-mono text-[11px] text-[var(--muted)]">
-                      {m.source_ip} · {m.rule_ids.join(", ")} · {formatUtcTime(m.window_start)}
+                      {m.source_ip} · {formatUtcTime(m.window_start)}
                     </div>
                   </div>
-                  <span className="ml-3 shrink-0 rounded-full bg-[var(--elevated)] px-2 py-0.5 font-semibold tabular-nums">
+                  <span className="ml-2 shrink-0 rounded-full bg-[var(--elevated)] px-2 py-0.5 font-semibold tabular-nums">
                     {m.risk}
                   </span>
                 </button>
@@ -849,7 +1049,161 @@ export default function ThreatMapPage() {
             )}
           </CardContent>
         </Card>
+
+        <Card>
+          <CardHeader className="pb-2">
+            <CardTitle className="text-sm">Recent Critical Alerts</CardTitle>
+          </CardHeader>
+          <CardContent className="max-h-72 space-y-2 overflow-y-auto text-xs">
+            {(data?.recent_critical || []).length === 0 ? (
+              <p className="text-[var(--muted)]">No critical alerts in the selected filter window.</p>
+            ) : (
+              data?.recent_critical?.map((c) => (
+                <button
+                  key={c.alert_id}
+                  type="button"
+                  onClick={() => setSelectedThreat(c)}
+                  className="flex w-full items-center justify-between rounded-lg border border-rose-500/30 bg-rose-500/5 px-3 py-2 text-left transition hover:bg-rose-500/10"
+                >
+                  <div className="min-w-0">
+                    <div className="font-medium text-rose-500 truncate">{c.asset_ref} · {c.source_ip}</div>
+                    <div className="text-[11px] text-[var(--muted)]">{formatUtcTime(c.window_start)}</div>
+                  </div>
+                  <span className="ml-2 font-bold text-rose-500 tabular-nums">{c.risk}</span>
+                </button>
+              ))
+            )}
+          </CardContent>
+        </Card>
       </div>
+
+      {/* Investigation Slide-Over Drawer */}
+      {selectedThreat && (
+        <div
+          className="fixed inset-y-0 right-0 z-50 w-full max-w-md overflow-y-auto border-l border-[var(--border)] bg-[var(--surface)] p-5 shadow-2xl"
+          role="dialog"
+          aria-label="Threat investigation drawer"
+        >
+          <div className="flex items-start justify-between gap-2 border-b border-[var(--border)] pb-3">
+            <div>
+              <div className="flex items-center gap-2">
+                <MapPin className="h-4 w-4 text-[var(--primary)]" />
+                <h2 className="text-sm font-semibold text-[var(--ink)]">Threat Investigation</h2>
+              </div>
+              <p className="mt-0.5 font-mono text-[11px] text-[var(--muted)]">{selectedThreat.alert_id}</p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setSelectedThreat(null)}
+              className="rounded-md p-1 text-[var(--muted)] hover:bg-[var(--elevated)]"
+              aria-label="Close investigation drawer"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+
+          <div className="mt-4 space-y-4 text-xs">
+            <div className="grid grid-cols-2 gap-3">
+              <div className="rounded-lg bg-[var(--elevated)] p-2.5">
+                <div className="text-[var(--muted)]">Severity & Risk</div>
+                <div className="mt-1 flex items-center gap-1.5 font-semibold text-[var(--ink)]">
+                  <SeverityIcon severity={selectedThreat.severity} />
+                  {titleCase(selectedThreat.severity)} · {selectedThreat.risk}
+                </div>
+              </div>
+              <div className="rounded-lg bg-[var(--elevated)] p-2.5">
+                <div className="text-[var(--muted)]">Category</div>
+                <div className="mt-1 font-medium text-[var(--ink)]">
+                  {CATEGORY_LABELS[selectedThreat.category || "detection_rule"] || selectedThreat.category}
+                </div>
+              </div>
+            </div>
+
+            <div>
+              <div className="text-[var(--muted)]">Timestamp</div>
+              <div className="mt-0.5 font-mono text-[var(--ink)]">{formatUtcTime(selectedThreat.window_start)}</div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <div className="text-[var(--muted)]">Source IP</div>
+                <div className="mt-0.5 font-mono text-[var(--ink)]">{selectedThreat.source_ip}</div>
+              </div>
+              <div>
+                <div className="text-[var(--muted)]">Destination Asset</div>
+                <div className="mt-0.5 font-mono text-[var(--ink)]">{selectedThreat.asset_ref}</div>
+              </div>
+            </div>
+
+            <div>
+              <div className="text-[var(--muted)]">Approximate Source Location</div>
+              <div className="mt-0.5 font-medium text-[var(--ink)]">
+                {[selectedThreat.city, selectedThreat.country_name].filter(Boolean).join(", ") || "Unavailable (private or unmapped IP)"}
+              </div>
+              <div className="mt-0.5 text-[11px] text-[var(--muted)]">
+                Confidence: {selectedThreat.confidence || "unavailable"} · Provider: {selectedThreat.provider}
+                {selectedThreat.is_simulated ? " (Synthetic Demo)" : ""}
+              </div>
+              <div className="mt-1 text-[10px] text-[var(--muted)]">
+                IP geolocation is approximate and does not establish attacker identity or physical location.
+              </div>
+            </div>
+
+            <div>
+              <div className="text-[var(--muted)]">Detection Rules</div>
+              <div className="mt-1 flex flex-wrap gap-1.5">
+                {selectedThreat.rule_ids.length > 0 ? (
+                  selectedThreat.rule_ids.map((r) => (
+                    <span key={r} className="rounded bg-[var(--elevated)] px-2 py-0.5 font-mono text-[11px]">
+                      {r}
+                    </span>
+                  ))
+                ) : (
+                  <span className="text-[var(--muted)]">None</span>
+                )}
+              </div>
+            </div>
+
+            {selectedThreat.facts && Object.keys(selectedThreat.facts).length > 0 && (
+              <div>
+                <div className="text-[var(--muted)]">Sanitized Evidence</div>
+                <pre className="mt-1 max-h-40 overflow-auto rounded-lg border border-[var(--border)] bg-[var(--elevated)] p-2 font-mono text-[10px]">
+                  {JSON.stringify(selectedThreat.facts, null, 2)}
+                </pre>
+              </div>
+            )}
+
+            {selectedThreat.remediation && (
+              <div className="rounded-lg border border-[var(--border)] p-3">
+                <div className="font-semibold text-[var(--ink)]">Recommended Remediation</div>
+                <p className="mt-1 text-[var(--muted)] leading-relaxed">{selectedThreat.remediation}</p>
+              </div>
+            )}
+
+            <div className="flex flex-wrap gap-2 pt-2 border-t border-[var(--border)]">
+              <Link href="/investigation"><Button variant="default" size="sm">Investigation</Button></Link>
+              <Link href="/alerts"><Button variant="default" size="sm">Alerts</Button></Link>
+              <Link href="/incidents"><Button variant="default" size="sm">Incidents</Button></Link>
+              <Link href="/events"><Button variant="default" size="sm">Event Explorer</Button></Link>
+              <Button
+                variant="primary"
+                size="sm"
+                onClick={() =>
+                  openCopilot({
+                    type: "alert",
+                    id: selectedThreat.alert_id,
+                    label: `${selectedThreat.asset_ref} (${selectedThreat.source_ip})`,
+                    initialPrompt: `Explain alert ${selectedThreat.alert_id} targeting ${selectedThreat.asset_ref} from ${selectedThreat.source_ip}.`,
+                  })
+                }
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                Ask Copilot
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

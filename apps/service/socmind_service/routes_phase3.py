@@ -1176,6 +1176,54 @@ def list_quarantined_events(
 # ---------------------------------------------------------------------------
 
 
+def _classify_alert_category(rule_ids: list[str] | tuple[str, ...] | None) -> str:
+    rules = {str(r).upper() for r in (rule_ids or ())}
+    if "R3" in rules:
+        return "suspicious_auth"
+    if "R2" in rules:
+        return "password_spray"
+    if "R1" in rules:
+        return "ssh_brute_force"
+    if any("FW" in r or "FIREWALL" in r for r in rules):
+        return "firewall_block"
+    if any("WEB" in r or "HTTP" in r for r in rules):
+        return "web_suspicious"
+    return "detection_rule"
+
+
+def _recommended_remediation(category: str) -> str:
+    return {
+        "ssh_brute_force": "Review source IP authentication logs, confirm whether MFA/key-only SSH is enforced, and consider temporary rate-limiting or firewall blocking if unauthorized.",
+        "password_spray": "Check affected accounts for successful logins, trigger targeted password resets where exposed, and enforce account lockout/MFA policies.",
+        "suspicious_auth": "Verify the successful sign-in immediately with the account owner, revoke active sessions if unexpected, and inspect post-login activity.",
+        "firewall_block": "Confirm the blocked traffic matches expected perimeter policy and monitor for repeated scans or pivot attempts.",
+        "web_suspicious": "Inspect reverse-proxy and application logs for the matched request path and validate WAF/rate-limiting rules.",
+    }.get(category, "Review alert evidence in Investigation and correlate against recent authentication and asset activity.")
+
+
+def _geo_confidence(provider: str, has_city: bool) -> str:
+    if provider == "simulated_demo":
+        return "simulated"
+    if provider == "local_mmdb":
+        return "city" if has_city else "country"
+    return "unavailable"
+
+
+def _sanitize_facts(facts: Any) -> dict[str, Any]:
+    if not isinstance(facts, dict):
+        return {}
+    safe: dict[str, Any] = {}
+    for k, v in list(facts.items())[:12]:
+        key = str(k)
+        if any(s in key.lower() for s in ("password", "secret", "token", "key", "cookie")):
+            continue
+        if isinstance(v, (str, int, float, bool)) or v is None:
+            safe[key] = v[:180] if isinstance(v, str) else v
+        elif isinstance(v, list):
+            safe[key] = [str(item)[:80] for item in v[:8]]
+    return safe
+
+
 @router_v3.get("/geoip/{ip}", tags=["threat_map"])
 def lookup_geoip(
     ip: str,
@@ -1183,6 +1231,8 @@ def lookup_geoip(
     _ctx: AuthContext = Depends(require_staff),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
+    if data_mode == "live" and _ctx.user.role == "viewer":
+        raise api_error(403, "FORBIDDEN", "Viewer role cannot access live GeoIP telemetry.")
     geo = resolve_ip_location(db, ip, data_mode=data_mode)
     db.commit()
     return {
@@ -1196,6 +1246,8 @@ def lookup_geoip(
         "latitude": geo.latitude,
         "longitude": geo.longitude,
         "provider": geo.provider,
+        "confidence": _geo_confidence(geo.provider, bool(geo.city)),
+        "disclaimer": "IP geolocation is approximate and does not establish attacker identity or exact physical location.",
         "mmdb": get_mmdb_info() if data_mode == "live" else None,
     }
 
@@ -1205,44 +1257,117 @@ def get_threat_map_data(
     data_mode: Literal["demo", "live"] = "demo",
     severity: str | None = None,
     region: str | None = None,
+    category: str | None = None,
+    country: str | None = None,
+    asset: str | None = None,
+    source_ip: str | None = None,
     from_ts: datetime | None = Query(default=None, alias="from"),
     to_ts: datetime | None = Query(default=None, alias="to"),
     _ctx: AuthContext = Depends(require_staff),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    stmt = select(Alert).where(Alert.data_mode == data_mode)
-    if severity:
-        stmt = stmt.where(Alert.severity == severity)
-    if from_ts:
-        stmt = stmt.where(Alert.window_start >= from_ts.astimezone(timezone.utc))
-    if to_ts:
-        stmt = stmt.where(Alert.window_start <= to_ts.astimezone(timezone.utc))
+    if data_mode == "live" and _ctx.user.role == "viewer":
+        raise api_error(403, "FORBIDDEN", "Viewer role cannot access live threat map telemetry.")
 
-    alerts = db.scalars(stmt.order_by(Alert.risk.desc(), Alert.window_start.desc()).limit(300)).all()
+    base_stmt = select(Alert).where(Alert.data_mode == data_mode)
+    if severity:
+        sev_vals = [s.strip().lower() for s in severity.split(",") if s.strip()]
+        if sev_vals:
+            base_stmt = base_stmt.where(Alert.severity.in_(sev_vals))
+    if asset:
+        base_stmt = base_stmt.where(Alert.asset_ref == asset.strip())
+    if source_ip:
+        ip_term = source_ip.strip()
+        if ip_term:
+            base_stmt = base_stmt.where(Alert.source_ip.contains(ip_term))
+    if from_ts:
+        f_utc = from_ts.replace(tzinfo=timezone.utc) if from_ts.tzinfo is None else from_ts.astimezone(timezone.utc)
+        base_stmt = base_stmt.where(Alert.window_start >= f_utc)
+    if to_ts:
+        t_utc = to_ts.replace(tzinfo=timezone.utc) if to_ts.tzinfo is None else to_ts.astimezone(timezone.utc)
+        base_stmt = base_stmt.where(Alert.window_start <= t_utc)
+
+    # Authoritative DB aggregates over filtered base_stmt (not truncated by limit)
+    total_db_alerts = int(db.scalar(select(func.count()).select_from(base_stmt.subquery())) or 0)
+    sub = base_stmt.subquery()
+    sev_rows = db.execute(select(sub.c.severity, func.count()).group_by(sub.c.severity)).all()
+    auth_sev = {"critical": 0, "high": 0, "medium": 0, "low": 0, "informational": 0}
+    for sev_key, cnt in sev_rows:
+        auth_sev[str(sev_key)] = int(cnt)
+    auth_unique_ips = int(db.scalar(select(func.count(func.distinct(sub.c.source_ip)))) or 0)
+    auth_unique_assets = int(db.scalar(select(func.count(func.distinct(sub.c.asset_ref)))) or 0)
+
+    alerts = db.scalars(base_stmt.order_by(Alert.risk.desc(), Alert.window_start.desc()).limit(300)).all()
     geo_batch = resolve_ip_locations_batch(db, [str(a.source_ip) for a in alerts], data_mode=data_mode)
 
     markers: list[dict[str, Any]] = []
+    unlocated_feed: list[dict[str, Any]] = []
     arcs: list[dict[str, Any]] = []
+    dest_assets_map: dict[str, dict[str, Any]] = {}
     country_counts: dict[str, dict[str, Any]] = {}
     asset_counts: dict[str, int] = defaultdict(int)
+    category_counts: dict[str, int] = defaultdict(int)
     sev_counts = {"critical": 0, "high": 0, "medium": 0, "low": 0, "informational": 0}
+    history_buckets: dict[str, int] = defaultdict(int)
+    recent_critical: list[dict[str, Any]] = []
     unique_ips: set[str] = set()
     unlocated_count = 0
+    post_filtered = bool(region or category or country)
+    cat_filter = category.strip().lower() if category else ""
+    cc_filter = country.strip().upper() if country else ""
+    reg_filter = region.strip().lower() if region else ""
 
     for a in alerts:
         ip_str = str(a.source_ip)
+        alert_cat = _classify_alert_category(list(a.rule_ids))
+        if cat_filter and alert_cat != cat_filter:
+            continue
+
+        geo = geo_batch[ip_str]
+        if reg_filter and (not geo.region or geo.region.lower() != reg_filter):
+            continue
+        if cc_filter and (not geo.country_code or geo.country_code.upper() != cc_filter):
+            continue
+
         unique_ips.add(ip_str)
         sev_counts[a.severity] = sev_counts.get(a.severity, 0) + 1
         asset_counts[a.asset_ref] += 1
+        category_counts[alert_cat] += 1
+        bucket_key = a.window_start.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:00Z")
+        history_buckets[bucket_key] += 1
 
-        geo = geo_batch[ip_str]
-        if region and geo.region and geo.region.lower() != region.lower():
-            continue
-        if region and not geo.region:
-            continue
+        confidence = _geo_confidence(geo.provider, bool(geo.city))
+        base_item = {
+            "alert_id": str(a.id),
+            "source_ip": ip_str,
+            "asset_ref": a.asset_ref,
+            "category": alert_cat,
+            "severity": a.severity,
+            "risk": a.risk,
+            "state": a.state,
+            "rule_ids": list(a.rule_ids),
+            "incident_id": str(a.incident_id) if a.incident_id else None,
+            "disposition": a.disposition,
+            "window_start": a.window_start.isoformat(),
+            "city": geo.city,
+            "country_code": geo.country_code,
+            "country_name": geo.country_name,
+            "region": geo.region,
+            "is_private": geo.is_private,
+            "is_simulated": geo.is_simulated,
+            "provider": geo.provider,
+            "confidence": confidence,
+            "facts": _sanitize_facts(a.facts),
+            "remediation": _recommended_remediation(alert_cat),
+        }
+
+        if a.severity == "critical" and len(recent_critical) < 10:
+            recent_critical.append({**base_item, "latitude": geo.latitude, "longitude": geo.longitude})
 
         if geo.latitude is None or geo.longitude is None:
             unlocated_count += 1
+            if len(unlocated_feed) < 100:
+                unlocated_feed.append(base_item)
             continue
 
         cc = geo.country_code or "UNK"
@@ -1255,29 +1380,20 @@ def get_threat_map_data(
             c_entry["critical"] += 1
         c_entry["max_risk"] = max(c_entry["max_risk"], a.risk)
 
-        marker = {
-            "alert_id": str(a.id),
-            "source_ip": ip_str,
-            "asset_ref": a.asset_ref,
-            "severity": a.severity,
-            "risk": a.risk,
-            "state": a.state,
-            "rule_ids": list(a.rule_ids),
-            "window_start": a.window_start.isoformat(),
-            "latitude": geo.latitude,
-            "longitude": geo.longitude,
-            "city": geo.city,
-            "country_code": geo.country_code,
-            "country_name": geo.country_name,
-            "region": geo.region,
-            "is_simulated": geo.is_simulated,
-            "provider": geo.provider,
-        }
-        markers.append(marker)
+        markers.append({**base_item, "latitude": geo.latitude, "longitude": geo.longitude})
 
-        # Only draw connection arcs when BOTH endpoints have valid coordinates (Demo Mode only unless asset coords configured)
+        # Only draw arcs when BOTH endpoints have verified/simulated coordinates (never invented in Live Mode)
         if data_mode == "demo" and a.asset_ref in SIMULATED_DEMO_ASSETS:
             dest = SIMULATED_DEMO_ASSETS[a.asset_ref]
+            dest_assets_map[a.asset_ref] = {
+                "asset_ref": a.asset_ref,
+                "latitude": dest["lat"],
+                "longitude": dest["lon"],
+                "city": dest["city"],
+                "country": dest["country"],
+                "alerts": asset_counts[a.asset_ref],
+                "is_simulated": True,
+            }
             arcs.append(
                 {
                     "id": str(a.id),
@@ -1290,20 +1406,39 @@ def get_threat_map_data(
             )
 
     db.commit()
+    mmdb_info = get_mmdb_info() if data_mode == "live" else {"available": False, "database_type": "simulated_demo"}
     return {
         "data_mode": data_mode,
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+        "geoip_status": {
+            "available": bool(mmdb_info.get("available")) if data_mode == "live" else True,
+            "database_type": mmdb_info.get("database_type") or ("simulated_demo" if data_mode == "demo" else "none"),
+            "disclaimer": "IP geolocation is approximate and does not establish attacker identity or physical location.",
+        },
         "summary": {
+            "total_alerts": total_db_alerts if not post_filtered else (len(markers) + unlocated_count),
             "geolocated_alerts": len(markers),
             "countries_represented": len(country_counts),
-            "active_critical_alerts": sum(1 for m in markers if m["severity"] == "critical" and m["state"] in ("new", "investigating", "escalated")),
-            "unique_source_ips": len(unique_ips),
+            "critical_threats": auth_sev["critical"] if not post_filtered else sev_counts["critical"],
+            "high_threats": auth_sev["high"] if not post_filtered else sev_counts["high"],
+            "active_critical_alerts": sum(
+                1 for m in (markers + unlocated_feed)
+                if m["severity"] == "critical" and m["state"] in ("new", "investigating", "escalated")
+            ),
+            "unique_source_ips": auth_unique_ips if not post_filtered else len(unique_ips),
+            "monitored_assets": auth_unique_assets if not post_filtered else len(asset_counts),
             "unlocated_events": unlocated_count,
         },
         "markers": markers,
+        "unlocated_feed": unlocated_feed,
+        "destination_assets": list(dest_assets_map.values()),
         "arcs": arcs,
         "countries": sorted(country_counts.values(), key=lambda x: -x["alerts"]),
         "by_asset": [{"asset_ref": k, "count": v} for k, v in sorted(asset_counts.items(), key=lambda x: -x[1])],
-        "by_severity": sev_counts,
+        "by_category": [{"category": k, "count": v} for k, v in sorted(category_counts.items(), key=lambda x: -x[1])],
+        "by_severity": auth_sev if not post_filtered else sev_counts,
+        "history": [{"bucket": k, "count": history_buckets[k]} for k in sorted(history_buckets.keys())],
+        "recent_critical": recent_critical,
     }
 
 

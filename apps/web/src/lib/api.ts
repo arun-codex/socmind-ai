@@ -475,8 +475,18 @@ export const api = {
       `/monitoring/quarantine?data_mode=${data_mode}`
     ),
 
-  // Phase 3: Threat Map & GeoIP
-  getThreatMap: (params: { data_mode: DataMode; severity?: string; region?: string; from?: string; to?: string }) => {
+  // Phase 3 / 4.14: Threat Map & GeoIP
+  getThreatMap: (params: {
+    data_mode: DataMode;
+    severity?: string;
+    region?: string;
+    category?: string;
+    country?: string;
+    asset?: string;
+    source_ip?: string;
+    from?: string;
+    to?: string;
+  }) => {
     const qs = new URLSearchParams();
     Object.entries(params).forEach(([k, v]) => {
       if (v !== undefined && v !== "") qs.set(k, String(v));
