@@ -232,5 +232,5 @@ def test_nac_edge_agent_guards():
     with pytest.raises(ValueError):
         validate_origin("http://52.184.97.227.sslip.io", local_test=True)
     adapter = AirtelAAP4221ZYDiscoveryAdapter()
-    assert adapter.execute_and_verify({"action": "block"}, allow_live_writes=False).status == "rejected"
-    assert adapter.execute_and_verify({"action": "block"}, allow_live_writes=True).status == "unsupported"
+    assert adapter.execute_and_verify({"action": "block", "mac_address": "aa:bb:cc:00:00:99"}, allow_live_writes=False).status == "rejected"
+    assert adapter.execute_and_verify({"action": "block", "mac_address": "aa:bb:cc:00:00:99"}, allow_live_writes=True).status == "unsupported"

@@ -23,6 +23,8 @@ from uuid import UUID
 
 import httpx
 
+from airtel_nac_adapter import AirtelAAP4221ZYPolicyAdapter
+
 
 def validate_origin(origin: str, *, local_test: bool = False, allowed_origin: str | None = None) -> str:
     clean = origin.rstrip("/")
@@ -42,44 +44,11 @@ def validate_origin(origin: str, *, local_test: bool = False, allowed_origin: st
     raise ValueError("Unsupported URL scheme")
 
 
-@dataclass(frozen=True)
-class ActionResult:
-    status: str  # verified | failed | unsupported | rejected
-    verification_note: str
+class AirtelAAP4221ZYDiscoveryAdapter(AirtelAAP4221ZYPolicyAdapter):
+    """Backward-compatible default discovery adapter (no live transport)."""
 
-
-class AirtelAAP4221ZYDiscoveryAdapter:
-    """Honest discovery adapter for Airtel AAP4221ZY_R_1.11.
-
-    Until an owner-authenticated browser session with a trusted CA bundle
-    verifies native MAC filtering / parental control / QoS write endpoints,
-    every native control action honestly returns 'unsupported'.
-    """
-
-    def discover_capabilities(self) -> list[dict]:
-        note = "Awaiting owner-authenticated router session and trusted CA bundle (SOCMIND_ROUTER_CA_BUNDLE)."
-        return [
-            {"capability_key": "mac_filtering", "status": "pending_discovery", "evidence_note": note},
-            {"capability_key": "device_block", "status": "pending_discovery", "evidence_note": note},
-            {"capability_key": "internet_pause", "status": "pending_discovery", "evidence_note": note},
-            {"capability_key": "access_schedule", "status": "pending_discovery", "evidence_note": note},
-            {"capability_key": "device_quarantine", "status": "pending_discovery", "evidence_note": note},
-            {"capability_key": "parental_control", "status": "pending_discovery", "evidence_note": note},
-            {"capability_key": "qos", "status": "pending_discovery", "evidence_note": note},
-            {"capability_key": "per_device_bandwidth_stats", "status": "pending_discovery", "evidence_note": note},
-            {"capability_key": "per_device_bandwidth_limit", "status": "pending_discovery", "evidence_note": note},
-        ]
-
-    def execute_and_verify(self, command: dict, *, allow_live_writes: bool) -> ActionResult:
-        if not allow_live_writes:
-            return ActionResult(
-                status="rejected",
-                verification_note="Dry-run mode active (--allow-live-router-writes not set); router unchanged.",
-            )
-        return ActionResult(
-            status="unsupported",
-            verification_note="Native Airtel AAP4221ZY write adapter not yet verified via owner login; refusing to simulate success.",
-        )
+    def __init__(self) -> None:
+        super().__init__(transport=None)
 
 
 def poll_once(client: httpx.Client, token: str, asset_id: str, adapter: AirtelAAP4221ZYDiscoveryAdapter, *, allow_live_writes: bool) -> dict:
