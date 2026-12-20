@@ -1,0 +1,35 @@
+# Optional Direct Azure Syslog Receiver Override (DISABLED BY DEFAULT)
+#
+# SECURITY WARNING:
+# - Never expose UDP 5514 to the unrestricted Internet.
+# - Prefer WireGuard / VPN transport or the local Edge Collector (HTTPS outbound).
+# - Only start this override when explicitly approved with a restricted Azure NSG rule
+#   allowing ONLY your authorized home public IP CIDR to UDP 5514.
+#
+# Usage (owner-operated only):
+#   SYSLOG_PUBLIC_UDP_ENABLED=true \
+#   SOCMIND_ROUTER_ALLOWED_IPS=<YOUR_HOME_PUBLIC_IP> \
+#   docker compose -f docker-compose.yml -f compose.azure.yml -f compose.syslog.azure.yml up -d syslog
+
+services:
+  syslog:
+    image: python:3.12-slim
+    restart: unless-stopped
+    working_dir: /app
+    command: ["python3", "collector/router_syslog.py"]
+    environment:
+      SOCMIND_SYSLOG_BIND: "${SOCMIND_SYSLOG_BIND:-127.0.0.1}"
+      SOCMIND_SYSLOG_PORT: "5514"
+      SYSLOG_PUBLIC_UDP_ENABLED: "${SYSLOG_PUBLIC_UDP_ENABLED:-false}"
+      SOCMIND_ROUTER_ALLOWED_IPS: "${SOCMIND_ROUTER_ALLOWED_IPS:-127.0.0.1}"
+      SOCMIND_SYSLOG_MAX_PPS: "${SOCMIND_SYSLOG_MAX_PPS:-20}"
+      SOCMIND_API_URL: "http://api:8000"
+      SOCMIND_ROUTER_ASSET_ID: "${SOCMIND_ROUTER_ASSET_ID:-}"
+      SOCMIND_COLLECTOR_TOKEN: "${SOCMIND_COLLECTOR_TOKEN:-}"
+    volumes:
+      - ./collector:/app/collector:ro
+    ports:
+      # Bound to loopback by default so public UDP stays DISABLED until explicitly changed.
+      - "127.0.0.1:5514:5514/udp"
+    depends_on:
+      - api

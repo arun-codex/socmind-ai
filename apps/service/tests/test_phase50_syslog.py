@@ -10,7 +10,12 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from collector.edge_collector import run_module_safe
-from collector.router_syslog import is_allowed_source, parse_syslog_datagram, sanitize_syslog_message
+from collector.router_syslog import (
+    PerSourceRateLimiter,
+    is_allowed_source,
+    parse_syslog_datagram,
+    sanitize_syslog_message,
+)
 
 
 def test_syslog_redacts_secrets_and_classifies_categories():
@@ -51,3 +56,26 @@ def test_edge_collector_fault_isolation():
     good = run_module_safe("linux", lambda: "ok")
     assert bad.ok is False and "RuntimeError" in bad.detail
     assert good.ok is True and good.detail == "ok"
+
+
+def test_rfc5424_cross_source_dedup_and_rate_limiter():
+    ev5424 = parse_syslog_datagram(
+        b"<134>1 2026-12-20T06:00:00Z router hostapd 123 ID47 wlan0 assoc ok",
+        "192.168.1.1",
+    )
+    assert ev5424 is not None
+    assert ev5424["format"] == "rfc5424"
+    assert ev5424["category"] == "wlan"
+    assert ev5424["timestamp"].startswith("2026-12-20T06:00:00")
+
+    # Cross-source dedup key must match regardless of transport source IP
+    ev_a = parse_syslog_datagram(b"<131>kernel: iptables DROP test", "192.168.1.1")
+    ev_b = parse_syslog_datagram(b"<131>kernel: iptables DROP test", "192.168.1.8")
+    assert ev_a is not None and ev_b is not None
+    assert ev_a["event_key"] == ev_b["event_key"]
+
+    limiter = PerSourceRateLimiter(max_per_sec=2)
+    assert limiter.allow("192.168.1.1", now_sec=100) is True
+    assert limiter.allow("192.168.1.1", now_sec=100) is True
+    assert limiter.allow("192.168.1.1", now_sec=100) is False
+    assert limiter.allow("192.168.1.1", now_sec=101) is True

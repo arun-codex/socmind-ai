@@ -104,6 +104,7 @@ export default function NetworksPage() {
   const [activeTab, setActiveTab] = useState<
     "overview" | "devices" | "traffic" | "radios" | "cellular" | "health" | "events"
   >("overview");
+  const [integrationMode, setIntegrationMode] = useState<"syslog" | "edge" | "hybrid">("edge");
   const [devices, setDevices] = useState<NetDevice[]>([]);
   const [metrics, setMetrics] = useState<InfraMetricPoint[]>([]);
   const [showVirtual, setShowVirtual] = useState(false);
@@ -254,6 +255,44 @@ export default function NetworksPage() {
           </button>
         ))}
       </div>
+
+      {/* Phase 5.0 3-Mode Integration Selector */}
+      <Card className="p-3.5 text-xs flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="font-semibold text-ink">Integration Mode:</span>
+          {(
+            [
+              ["syslog", "Direct Syslog (UDP 5514)"],
+              ["edge", "Secure Edge Collector (HTTPS)"],
+              ["hybrid", "Hybrid Monitoring"],
+            ] as const
+          ).map(([mode, label]) => (
+            <button
+              key={mode}
+              type="button"
+              onClick={() => setIntegrationMode(mode)}
+              className={`rounded-md px-2.5 py-1 font-medium border transition ${
+                integrationMode === mode
+                  ? "bg-primary text-white border-primary"
+                  : "bg-surface text-muted border-border hover:text-ink"
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        <div className="flex flex-wrap items-center gap-3 text-[11px] text-muted">
+          <span>
+            Direct Syslog: <strong className="text-ink">disabled (VPN recommended)</strong>
+          </span>
+          <span>
+            Edge Collector: <strong className="text-emerald-500">active ({wifi?.interface || "wlan0"})</strong>
+          </span>
+          <span>
+            Dedup: <strong className="text-ink">cross-source SHA-256</strong>
+          </span>
+        </div>
+      </Card>
 
       {/* Router Authentication Status Banner (honest, never fabricates router-wide metrics) */}
       {routerStatus && !routerStatus.authenticated && (

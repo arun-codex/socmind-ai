@@ -15,13 +15,36 @@ import os
 import re
 import signal
 import socket
+import time
 from datetime import datetime, timezone
 from typing import Any
 
 import httpx
 
 SYSLOG_PRI_RE = re.compile(r"^<(\d{1,3})>(.*)$")
+RFC5424_RE = re.compile(r"^(\d)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(.*)$")
 SECRET_KV_RE = re.compile(r"(?i)\b(password|passwd|pwd|psk|secret|token|apikey|api_key|cookie|auth|wpa_key)\s*[=:]\s*([^\s,;'\"]+)")
+
+
+class PerSourceRateLimiter:
+    """Simple fixed-window per-IP rate limiter to bound untrusted UDP syslog floods."""
+
+    def __init__(self, max_per_sec: int = 20) -> None:
+        self.max_per_sec = max(1, max_per_sec)
+        self._buckets: dict[str, tuple[int, int]] = {}
+
+    def allow(self, source_ip: str, now_sec: int | None = None) -> bool:
+        sec = int(time.time()) if now_sec is None else now_sec
+        prev_sec, count = self._buckets.get(source_ip, (sec, 0))
+        if sec != prev_sec:
+            self._buckets[source_ip] = (sec, 1)
+            if len(self._buckets) > 1024:
+                self._buckets.clear()
+            return True
+        if count >= self.max_per_sec:
+            return False
+        self._buckets[source_ip] = (sec, count + 1)
+        return True
 
 CATEGORY_PATTERNS: list[tuple[str, re.Pattern[str], str]] = [
     ("firewall", re.compile(r"(?i)\b(firewall|iptables|drop|reject|blocked|dos|syn flood|intrusion)\b"), "medium"),
@@ -61,6 +84,19 @@ def parse_syslog_datagram(raw_bytes: bytes, source_ip: str, *, received_at: date
     if m:
         pri = int(m.group(1))
         body = m.group(2).strip()
+    rfc_ver = "rfc3164"
+    ts = (received_at or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    m5424 = RFC5424_RE.match(body)
+    if m5424 and m5424.group(1) == "1":
+        rfc_ver = "rfc5424"
+        ts_raw = m5424.group(2)
+        body = f"{m5424.group(4)}: {m5424.group(7)}"
+        if ts_raw != "-":
+            try:
+                parsed_ts = datetime.fromisoformat(ts_raw.replace("Z", "+00:00"))
+                ts = parsed_ts.astimezone(timezone.utc) if parsed_ts.tzinfo else parsed_ts.replace(tzinfo=timezone.utc)
+            except ValueError:
+                pass
     sanitized = sanitize_syslog_message(body)
     if not sanitized:
         return None
@@ -72,12 +108,13 @@ def parse_syslog_datagram(raw_bytes: bytes, source_ip: str, *, received_at: date
             sev = "high"
         elif s_code == 3 and sev == "low":
             sev = "medium"
-    ts = (received_at or datetime.now(timezone.utc)).astimezone(timezone.utc)
-    event_key = hashlib.sha256(f"{source_ip}|{category}|{sanitized[:120]}".encode()).hexdigest()[:32]
+    # Cross-source stable dedup key (independent of transport path: direct syslog vs edge collector)
+    event_key = hashlib.sha256(f"{category}|{sanitized[:120]}".encode()).hexdigest()[:32]
     return {
         "timestamp": ts.isoformat(),
         "severity": sev,
         "category": category,
+        "format": rfc_ver,
         "summary": f"[{source_ip}] {sanitized}"[:300],
         "event_key": event_key,
     }
@@ -88,12 +125,17 @@ def is_allowed_source(source_ip: str, allowlist: set[str]) -> bool:
 
 
 def run_listener() -> None:
-    bind_host = os.environ.get("SOCMIND_SYSLOG_BIND", "0.0.0.0")
+    bind_host = os.environ.get("SOCMIND_SYSLOG_BIND", "127.0.0.1")
     bind_port = int(os.environ.get("SOCMIND_SYSLOG_PORT", "5514"))
+    public_enabled = os.environ.get("SYSLOG_PUBLIC_UDP_ENABLED", "false").lower() == "true"
+    if bind_host == "0.0.0.0" and not public_enabled:
+        raise SystemExit("Refusing to bind UDP syslog on 0.0.0.0 without explicit SYSLOG_PUBLIC_UDP_ENABLED=true (prefer VPN or LAN IP 192.168.1.8).")
     allowlist = {ip.strip() for ip in os.environ.get("SOCMIND_ROUTER_ALLOWED_IPS", "192.168.1.1").split(",") if ip.strip()}
     api_url = os.environ.get("SOCMIND_API_URL", "http://127.0.0.1:18100").rstrip("/")
     token = os.environ.get("SOCMIND_COLLECTOR_TOKEN", "")
     asset_id = os.environ.get("SOCMIND_ROUTER_ASSET_ID", "")
+    max_pps = int(os.environ.get("SOCMIND_SYSLOG_MAX_PPS", "20"))
+    limiter = PerSourceRateLimiter(max_per_sec=max_pps)
 
     if not token or not asset_id:
         raise SystemExit("SOCMIND_COLLECTOR_TOKEN and SOCMIND_ROUTER_ASSET_ID must be set in environment.")
@@ -121,6 +163,8 @@ def run_listener() -> None:
                     continue
                 src_ip = addr[0]
                 if not is_allowed_source(src_ip, allowlist):
+                    continue
+                if not limiter.allow(src_ip):
                     continue
                 ev = parse_syslog_datagram(data, src_ip)
                 if not ev:
