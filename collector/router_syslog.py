@@ -1,21 +1,27 @@
 #!/usr/bin/env python3
-"""SOCMind AI 5.0 — Restricted Local Router Remote Syslog Receiver (UDP 5514).
+"""SOCMind AI — Hardened Router Remote Syslog Receiver (RFC 3164 & RFC 5424).
 
-Security invariants:
+Security & reliability invariants:
 - Treats all UDP syslog datagrams as untrusted input.
-- Drops packets from any source IP not in SOCMIND_ROUTER_ALLOWED_IPS (default: 192.168.1.1).
-- Sanitizes credentials, PSKs, tokens, and cookies before buffering or forwarding.
-- Never exposes a public UDP listener to Azure; forwards parsed summaries over HTTPS.
+- Drops packets from any source IP not in SOCMIND_ROUTER_ALLOWED_IPS.
+- Refuses to bind 0.0.0.0 unless SYSLOG_PUBLIC_UDP_ENABLED=true (prefer VPN or HTTPS relay).
+- Sanitizes credentials, PSKs, tokens, cookies, and API keys before buffering or forwarding.
+- Time-bucketed SHA-256 deduplication (1-minute bucket) so recurring events in later minutes
+  are NOT permanently discarded.
+- Bounded batching, offline retry buffer, explicit HTTP response-code inspection, and counters.
 """
 
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import signal
 import socket
 import time
+from collections import deque
+from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from typing import Any
 
@@ -25,11 +31,34 @@ SYSLOG_PRI_RE = re.compile(r"^<(\d{1,3})>(.*)$")
 RFC5424_RE = re.compile(r"^(\d)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(.*)$")
 SECRET_KV_RE = re.compile(r"(?i)\b(password|passwd|pwd|psk|secret|token|apikey|api_key|cookie|auth|wpa_key)\s*[=:]\s*([^\s,;'\"]+)")
 
+CATEGORY_PATTERNS: list[tuple[str, re.Pattern[str], str]] = [
+    ("firewall", re.compile(r"(?i)\b(firewall|iptables|drop|reject|blocked|dos|syn flood|intrusion)\b"), "medium"),
+    ("remote_mgmt", re.compile(r"(?i)\b(remote.?mgt|ssh|telnet|tr-?069|cwmp|admin login|web login)\b"), "medium"),
+    ("wan_dhcp", re.compile(r"(?i)\b(wan|dhcpc|dhcp client|ppp|pppoe|ipcp|link down|link up)\b"), "low"),
+    ("dhcp_server", re.compile(r"(?i)\b(dhcpd|dhcp server|dhcpack|dhcpdiscover|lease)\b"), "low"),
+    ("wlan", re.compile(r"(?i)\b(wlan|wifi|wireless|hostapd|assoc|disassoc|deauth|beacon)\b"), "low"),
+    ("nat", re.compile(r"(?i)\b(nat|snat|dnat|port forward|masquerade)\b"), "low"),
+    ("ntp", re.compile(r"(?i)\b(ntp|sntp|clock sync|time sync)\b"), "low"),
+    ("ddns", re.compile(r"(?i)\b(ddns|dyndns)\b"), "low"),
+    ("maintenance", re.compile(r"(?i)\b(reboot|restart|firmware|upgrade|maintenance|sysinit)\b"), "low"),
+]
+
+
+@dataclass
+class SyslogCounters:
+    received: int = 0
+    accepted: int = 0
+    rejected: int = 0
+    duplicate: int = 0
+    dropped: int = 0
+    batches_sent: int = 0
+    batches_failed: int = 0
+
 
 class PerSourceRateLimiter:
-    """Simple fixed-window per-IP rate limiter to bound untrusted UDP syslog floods."""
+    """Capacity-aware fixed-window per-IP rate limiter to bound untrusted UDP floods."""
 
-    def __init__(self, max_per_sec: int = 20) -> None:
+    def __init__(self, max_per_sec: int = 50) -> None:
         self.max_per_sec = max(1, max_per_sec)
         self._buckets: dict[str, tuple[int, int]] = {}
 
@@ -45,18 +74,6 @@ class PerSourceRateLimiter:
             return False
         self._buckets[source_ip] = (sec, count + 1)
         return True
-
-CATEGORY_PATTERNS: list[tuple[str, re.Pattern[str], str]] = [
-    ("firewall", re.compile(r"(?i)\b(firewall|iptables|drop|reject|blocked|dos|syn flood|intrusion)\b"), "medium"),
-    ("remote_mgmt", re.compile(r"(?i)\b(remote.?mgt|ssh|telnet|tr-?069|cwmp|admin login|web login)\b"), "medium"),
-    ("wan_dhcp", re.compile(r"(?i)\b(wan|dhcpc|dhcp client|ppp|pppoe|ipcp|link down|link up)\b"), "low"),
-    ("dhcp_server", re.compile(r"(?i)\b(dhcpd|dhcp server|dhcpack|dhcpdiscover|lease)\b"), "low"),
-    ("wlan", re.compile(r"(?i)\b(wlan|wifi|wireless|hostapd|assoc|disassoc|deauth|beacon)\b"), "low"),
-    ("nat", re.compile(r"(?i)\b(nat|snat|dnat|port forward|masquerade)\b"), "low"),
-    ("ntp", re.compile(r"(?i)\b(ntp|sntp|clock sync|time sync)\b"), "low"),
-    ("ddns", re.compile(r"(?i)\b(ddns|dyndns)\b"), "low"),
-    ("maintenance", re.compile(r"(?i)\b(reboot|restart|firmware|upgrade|maintenance|sysinit)\b"), "low"),
-]
 
 
 def sanitize_syslog_message(raw: str) -> str:
@@ -108,8 +125,9 @@ def parse_syslog_datagram(raw_bytes: bytes, source_ip: str, *, received_at: date
             sev = "high"
         elif s_code == 3 and sev == "low":
             sev = "medium"
-    # Cross-source stable dedup key (independent of transport path: direct syslog vs edge collector)
-    event_key = hashlib.sha256(f"{category}|{sanitized[:120]}".encode()).hexdigest()[:32]
+    # 1-minute time-bucketed key: deduplicates bursts in the same minute while preserving recurring events in later minutes
+    minute_bucket = ts.strftime("%Y-%m-%dT%H:%M")
+    event_key = hashlib.sha256(f"{minute_bucket}|{category}|{sanitized[:120]}".encode()).hexdigest()[:32]
     return {
         "timestamp": ts.isoformat(),
         "severity": sev,
@@ -124,22 +142,129 @@ def is_allowed_source(source_ip: str, allowlist: set[str]) -> bool:
     return source_ip in allowlist
 
 
+class SyslogForwarder:
+    """Bounded FIFO buffer with batching, HTTP status inspection, and backoff."""
+
+    def __init__(
+        self,
+        *,
+        api_url: str,
+        token: str,
+        asset_id: str,
+        max_buffer: int = 500,
+        batch_size: int = 10,
+        timeout: float = 10.0,
+    ) -> None:
+        self.api_url = api_url.rstrip("/")
+        self._token = token
+        self.asset_id = asset_id
+        self.batch_size = max(1, min(64, batch_size))
+        self.timeout = timeout
+        self.buffer: deque[dict[str, Any]] = deque(maxlen=max_buffer)
+        self._seen_keys: deque[str] = deque(maxlen=1000)
+        self._seen_set: set[str] = set()
+        self.counters = SyslogCounters()
+
+    def enqueue(self, event: dict[str, Any]) -> bool:
+        key = event["event_key"]
+        if key in self._seen_set:
+            self.counters.duplicate += 1
+            return False
+        if len(self.buffer) == self.buffer.maxlen:
+            self.counters.dropped += 1
+        self.buffer.append(event)
+        if len(self._seen_keys) == self._seen_keys.maxlen:
+            oldest = self._seen_keys.popleft()
+            self._seen_set.discard(oldest)
+        self._seen_keys.append(key)
+        self._seen_set.add(key)
+        return True
+
+    def flush(self, client: httpx.Client, *, send_heartbeat: bool = False) -> tuple[bool, int]:
+        if not self.buffer and not send_heartbeat:
+            return True, 0
+        batch: list[dict[str, Any]] = []
+        for _ in range(min(self.batch_size, len(self.buffer))):
+            batch.append(self.buffer.popleft())
+
+        payload: dict[str, Any] = {
+            "asset_id": self.asset_id,
+            "recorded_at": datetime.now(timezone.utc).isoformat(),
+            "source": "direct_syslog",
+            "capabilities": {"syslog_udp": True},
+            "security_events": [
+                {
+                    "timestamp": ev["timestamp"],
+                    "severity": ev["severity"],
+                    "category": ev["category"],
+                    "summary": ev["summary"],
+                    "event_key": ev["event_key"],
+                }
+                for ev in batch
+            ],
+        }
+        try:
+            resp = client.post(
+                f"{self.api_url}/api/v1/infra/ingest/router",
+                headers={"X-Collector-Token": self._token},
+                json=payload,
+                timeout=self.timeout,
+            )
+        except httpx.HTTPError as exc:
+            self.counters.batches_failed += 1
+            # Requeue on transient network failure (bounded by deque maxlen)
+            for ev in reversed(batch):
+                if len(self.buffer) < (self.buffer.maxlen or 500):
+                    self.buffer.appendleft(ev)
+                else:
+                    self.counters.dropped += 1
+            print(json.dumps({"event": "syslog_flush_error", "error": type(exc).__name__, "queued": len(self.buffer)}))
+            return False, 0
+
+        if resp.status_code in (200, 201):
+            self.counters.batches_sent += 1
+            self.counters.accepted += len(batch)
+            return True, resp.status_code
+
+        self.counters.batches_failed += 1
+        if resp.status_code in (401, 403):
+            print(json.dumps({"event": "syslog_auth_rejected", "status": resp.status_code}))
+            self.counters.rejected += len(batch)
+            return False, resp.status_code
+
+        # 429 / 5xx — requeue for retry
+        for ev in reversed(batch):
+            if len(self.buffer) < (self.buffer.maxlen or 500):
+                self.buffer.appendleft(ev)
+            else:
+                self.counters.dropped += 1
+        print(json.dumps({"event": "syslog_flush_retry", "status": resp.status_code, "queued": len(self.buffer)}))
+        return False, resp.status_code
+
+
 def run_listener() -> None:
     bind_host = os.environ.get("SOCMIND_SYSLOG_BIND", "127.0.0.1")
     bind_port = int(os.environ.get("SOCMIND_SYSLOG_PORT", "5514"))
     public_enabled = os.environ.get("SYSLOG_PUBLIC_UDP_ENABLED", "false").lower() == "true"
     if bind_host == "0.0.0.0" and not public_enabled:
-        raise SystemExit("Refusing to bind UDP syslog on 0.0.0.0 without explicit SYSLOG_PUBLIC_UDP_ENABLED=true (prefer VPN or LAN IP 192.168.1.8).")
+        raise SystemExit(
+            "Refusing to bind UDP syslog on 0.0.0.0 without explicit SYSLOG_PUBLIC_UDP_ENABLED=true "
+            "(prefer WireGuard/VPN or HTTPS edge relay)."
+        )
     allowlist = {ip.strip() for ip in os.environ.get("SOCMIND_ROUTER_ALLOWED_IPS", "192.168.1.1").split(",") if ip.strip()}
     api_url = os.environ.get("SOCMIND_API_URL", "http://127.0.0.1:18100").rstrip("/")
     token = os.environ.get("SOCMIND_COLLECTOR_TOKEN", "")
     asset_id = os.environ.get("SOCMIND_ROUTER_ASSET_ID", "")
-    max_pps = int(os.environ.get("SOCMIND_SYSLOG_MAX_PPS", "20"))
-    limiter = PerSourceRateLimiter(max_per_sec=max_pps)
+    max_pps = int(os.environ.get("SOCMIND_SYSLOG_MAX_PPS", "50"))
+    batch_size = int(os.environ.get("SOCMIND_SYSLOG_BATCH_SIZE", "10"))
+    flush_sec = float(os.environ.get("SOCMIND_SYSLOG_FLUSH_SECONDS", "2.0"))
+    hb_sec = float(os.environ.get("SOCMIND_SYSLOG_HEARTBEAT_SECONDS", "60.0"))
 
     if not token or not asset_id:
         raise SystemExit("SOCMIND_COLLECTOR_TOKEN and SOCMIND_ROUTER_ASSET_ID must be set in environment.")
 
+    limiter = PerSourceRateLimiter(max_per_sec=max_pps)
+    fwd = SyslogForwarder(api_url=api_url, token=token, asset_id=asset_id, batch_size=batch_size)
     stop = False
 
     def _sig(_s: int, _f: Any) -> None:
@@ -150,38 +275,47 @@ def run_listener() -> None:
     signal.signal(signal.SIGTERM, _sig)
 
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    sock.settimeout(1.0)
+    sock.settimeout(0.5)
     sock.bind((bind_host, bind_port))
-    print(f"[router-syslog] listening on {bind_host}:{bind_port}/udp allowlist={sorted(allowlist)}")
+    print(json.dumps({"event": "syslog_started", "bind": f"{bind_host}:{bind_port}/udp", "allowlist": sorted(allowlist), "max_pps": max_pps}))
 
+    last_flush = time.monotonic()
+    last_hb = 0.0
+    backoff = 0.0
     try:
         with httpx.Client(timeout=10.0, verify=True) as client:
             while not stop:
                 try:
-                    data, addr = sock.recvfrom(4096)
+                    data, addr = sock.recvfrom(8192)
+                    fwd.counters.received += 1
+                    src_ip = addr[0]
+                    if not is_allowed_source(src_ip, allowlist):
+                        fwd.counters.rejected += 1
+                        continue
+                    if not limiter.allow(src_ip):
+                        fwd.counters.dropped += 1
+                        continue
+                    ev = parse_syslog_datagram(data, src_ip)
+                    if not ev:
+                        fwd.counters.rejected += 1
+                        continue
+                    fwd.enqueue(ev)
                 except socket.timeout:
-                    continue
-                src_ip = addr[0]
-                if not is_allowed_source(src_ip, allowlist):
-                    continue
-                if not limiter.allow(src_ip):
-                    continue
-                ev = parse_syslog_datagram(data, src_ip)
-                if not ev:
-                    continue
-                try:
-                    client.post(
-                        f"{api_url}/api/v1/infra/ingest/router",
-                        headers={"X-Collector-Token": token},
-                        json={
-                            "asset_id": asset_id,
-                            "recorded_at": ev["timestamp"],
-                            "source": "router_syslog",
-                            "security_events": [ev],
-                        },
-                    )
-                except httpx.HTTPError:
                     pass
+
+                now = time.monotonic()
+                need_hb = (now - last_hb) >= hb_sec
+                need_flush = len(fwd.buffer) >= batch_size or (fwd.buffer and (now - last_flush) >= flush_sec)
+                if (need_flush or need_hb) and (backoff <= 0.0 or now >= backoff):
+                    ok, _ = fwd.flush(client, send_heartbeat=need_hb)
+                    last_flush = now
+                    if need_hb:
+                        last_hb = now
+                        print(json.dumps({"event": "syslog_stats", **asdict(fwd.counters), "queued": len(fwd.buffer)}))
+                    backoff = 0.0 if ok else (now + 5.0)
+            # Final graceful flush
+            if fwd.buffer:
+                fwd.flush(client)
     finally:
         sock.close()
 

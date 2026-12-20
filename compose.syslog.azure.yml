@@ -1,35 +1,40 @@
-# Optional Direct Azure Syslog Receiver Override (DISABLED BY DEFAULT)
+# Dedicated Hardened Router Syslog Receiver Compose Override (OPT-IN / DISABLED BY DEFAULT)
 #
-# SECURITY WARNING:
-# - Never expose UDP 5514 to the unrestricted Internet.
-# - Prefer WireGuard / VPN transport or the local Edge Collector (HTTPS outbound).
-# - Only start this override when explicitly approved with a restricted Azure NSG rule
-#   allowing ONLY your authorized home public IP CIDR to UDP 5514.
+# SECURITY NOTES:
+# - Uses dedicated minimal image built from collector/syslog.Dockerfile (pinned httpx==0.28.1, non-root).
+# - Joins the internal Compose network (`default`) so it forwards to http://api:8000 privately.
+# - Binds loopback 127.0.0.1:5514/udp by default so public UDP stays DISABLED until explicitly approved.
+# - For permanent monitoring, prefer WireGuard/VPN transport or the local HTTPS Edge Collector relay.
 #
-# Usage (owner-operated only):
+# Example (owner-approved restricted deployment ONLY):
 #   SYSLOG_PUBLIC_UDP_ENABLED=true \
-#   SOCMIND_ROUTER_ALLOWED_IPS=<YOUR_HOME_PUBLIC_IP> \
-#   docker compose -f docker-compose.yml -f compose.azure.yml -f compose.syslog.azure.yml up -d syslog
+#   SOCMIND_SYSLOG_BIND=0.0.0.0 \
+#   SOCMIND_SYSLOG_PORT_BIND="0.0.0.0:5514:5514/udp" \
+#   SOCMIND_ROUTER_ALLOWED_IPS=<AUTHORIZED_HOME_PUBLIC_IP> \
+#   docker compose -f docker-compose.yml -f compose.azure.yml -f compose.syslog.azure.yml up -d --build syslog
 
 services:
   syslog:
-    image: python:3.12-slim
+    build:
+      context: .
+      dockerfile: collector/syslog.Dockerfile
     restart: unless-stopped
-    working_dir: /app
-    command: ["python3", "collector/router_syslog.py"]
     environment:
       SOCMIND_SYSLOG_BIND: "${SOCMIND_SYSLOG_BIND:-127.0.0.1}"
       SOCMIND_SYSLOG_PORT: "5514"
       SYSLOG_PUBLIC_UDP_ENABLED: "${SYSLOG_PUBLIC_UDP_ENABLED:-false}"
       SOCMIND_ROUTER_ALLOWED_IPS: "${SOCMIND_ROUTER_ALLOWED_IPS:-127.0.0.1}"
-      SOCMIND_SYSLOG_MAX_PPS: "${SOCMIND_SYSLOG_MAX_PPS:-20}"
-      SOCMIND_API_URL: "http://api:8000"
+      SOCMIND_SYSLOG_MAX_PPS: "${SOCMIND_SYSLOG_MAX_PPS:-50}"
+      SOCMIND_SYSLOG_BATCH_SIZE: "${SOCMIND_SYSLOG_BATCH_SIZE:-10}"
+      SOCMIND_SYSLOG_FLUSH_SECONDS: "${SOCMIND_SYSLOG_FLUSH_SECONDS:-2.0}"
+      SOCMIND_SYSLOG_HEARTBEAT_SECONDS: "${SOCMIND_SYSLOG_HEARTBEAT_SECONDS:-60.0}"
+      SOCMIND_API_URL: "${SOCMIND_INTERNAL_API_URL:-http://api:8000}"
       SOCMIND_ROUTER_ASSET_ID: "${SOCMIND_ROUTER_ASSET_ID:-}"
       SOCMIND_COLLECTOR_TOKEN: "${SOCMIND_COLLECTOR_TOKEN:-}"
-    volumes:
-      - ./collector:/app/collector:ro
+    networks:
+      - default
     ports:
-      # Bound to loopback by default so public UDP stays DISABLED until explicitly changed.
-      - "127.0.0.1:5514:5514/udp"
+      - "${SOCMIND_SYSLOG_PORT_BIND:-127.0.0.1:5514:5514/udp}"
     depends_on:
-      - api
+      api:
+        condition: service_healthy

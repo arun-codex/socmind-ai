@@ -112,6 +112,7 @@ export default function NetworksPage() {
   const [error, setError] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editName, setEditName] = useState("");
+  const sseDebounceRef = React.useRef<number | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -140,9 +141,20 @@ export default function NetworksPage() {
     void load();
   }, [load]);
 
+  // Debounce SSE-triggered refreshes (1500 ms) to prevent excessive API polling bursts
   const stream = useInfraStream(() => {
-    void load();
+    if (sseDebounceRef.current !== null) return;
+    sseDebounceRef.current = window.setTimeout(() => {
+      sseDebounceRef.current = null;
+      void load();
+    }, 1500);
   });
+
+  useEffect(() => {
+    return () => {
+      if (sseDebounceRef.current !== null) window.clearTimeout(sseDebounceRef.current);
+    };
+  }, []);
 
   const handleRenameSave = async (id: string) => {
     try {
@@ -283,13 +295,30 @@ export default function NetworksPage() {
         </div>
         <div className="flex flex-wrap items-center gap-3 text-[11px] text-muted">
           <span>
-            Direct Syslog: <strong className="text-ink">disabled (VPN recommended)</strong>
+            Direct Syslog:{" "}
+            <strong
+              className={
+                routerStatus?.authenticated && !routerStatus.stale
+                  ? "text-emerald-500"
+                  : routerStatus?.authenticated && routerStatus.stale
+                  ? "text-amber-500"
+                  : "text-ink"
+              }
+            >
+              {routerStatus?.authenticated
+                ? routerStatus.stale
+                  ? "stale"
+                  : "active"
+                : routerStatus?.configured
+                ? "awaiting events"
+                : "unconfigured"}
+            </strong>
           </span>
           <span>
             Edge Collector: <strong className="text-emerald-500">active ({wifi?.interface || "wlan0"})</strong>
           </span>
           <span>
-            Dedup: <strong className="text-ink">cross-source SHA-256</strong>
+            Dedup: <strong className="text-ink">1-min SHA-256</strong>
           </span>
         </div>
       </Card>

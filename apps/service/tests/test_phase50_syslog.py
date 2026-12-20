@@ -12,6 +12,7 @@ if str(ROOT) not in sys.path:
 from collector.edge_collector import run_module_safe
 from collector.router_syslog import (
     PerSourceRateLimiter,
+    SyslogForwarder,
     is_allowed_source,
     parse_syslog_datagram,
     sanitize_syslog_message,
@@ -79,3 +80,40 @@ def test_rfc5424_cross_source_dedup_and_rate_limiter():
     assert limiter.allow("192.168.1.1", now_sec=100) is True
     assert limiter.allow("192.168.1.1", now_sec=100) is False
     assert limiter.allow("192.168.1.1", now_sec=101) is True
+
+
+def test_time_bucketed_dedup_and_forwarder_retries():
+    from datetime import datetime, timezone
+    import httpx
+
+    t1 = datetime(2026, 12, 20, 8, 10, 5, tzinfo=timezone.utc)
+    t1_dup = datetime(2026, 12, 20, 8, 10, 45, tzinfo=timezone.utc)
+    t2 = datetime(2026, 12, 20, 8, 11, 5, tzinfo=timezone.utc)
+
+    e1 = parse_syslog_datagram(b"<131>kernel: iptables DROP test", "192.168.1.1", received_at=t1)
+    e1_dup = parse_syslog_datagram(b"<131>kernel: iptables DROP test", "192.168.1.1", received_at=t1_dup)
+    e2 = parse_syslog_datagram(b"<131>kernel: iptables DROP test", "192.168.1.1", received_at=t2)
+    assert e1 and e1_dup and e2
+    assert e1["event_key"] == e1_dup["event_key"]  # same minute deduplicated
+    assert e1["event_key"] != e2["event_key"]  # next minute preserved
+
+    fwd = SyslogForwarder(api_url="http://api:8000", token="smc_test", asset_id="00000000-0000-0000-0000-000000000001", batch_size=5)
+    assert fwd.enqueue(e1) is True
+    assert fwd.enqueue(e1_dup) is False
+    assert fwd.counters.duplicate == 1
+    assert fwd.enqueue(e2) is True
+
+    # Simulate 500 -> requeued, then 200 -> accepted
+    calls = {"n": 0}
+    def handler(_req: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        return httpx.Response(500 if calls["n"] == 1 else 200, json={})
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as c:
+        ok1, code1 = fwd.flush(c)
+        assert ok1 is False and code1 == 500 and len(fwd.buffer) == 2
+        ok2, code2 = fwd.flush(c)
+        assert ok2 is True and code2 == 200 and len(fwd.buffer) == 0
+    assert fwd.counters.accepted == 2
+    assert fwd.counters.batches_failed == 1
+    assert fwd.counters.batches_sent == 1
