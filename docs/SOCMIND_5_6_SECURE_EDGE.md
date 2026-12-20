@@ -79,3 +79,21 @@ Rollback:
 
 Release HOLD: real router delivery and staging end-to-end validation
 remain outstanding. No production approval or deployment.
+
+## Owner-approved live local Syslog test (2026-12-20)
+Owner explicitly approved a temporary destination change and restoration.
+Original router UI verified Active, Local File and Remote, 52.184.97.227:5514.
+Changed only destination IP to 192.168.1.8 and verified persisted on reopening.
+Receiver baseline pending=0; actual local delivery produced 8 accepted
+unique events (all router_system, low severity), 32 duplicate packets
+suppressed, 434 rejected packets, 0 queue-capacity drops at final stats.
+Queue read-only query verified 8 pending sanitized metadata-only rows;
+first/last accepted at 15:28:34 and 15:29:04 UTC. Rejection count combines
+source, rate limit and parse checks; cause not measured, no raw logs retained.
+Ended observation early after acceptance and burst, restored original
+52.184.97.227:5514, reopened UI and verified IP/port, Active, and original
+mode. Local observation remains active, not boot-enabled. No upload
+configured, no production API writes; Azure receipt after restore not
+independently checked. Real LAN delivery proved, not encrypted or
+cryptographically authenticated router identity. Production relay still
+HOLD until rejection diagnostics and real staging ingestion validation.
