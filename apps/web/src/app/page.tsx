@@ -28,7 +28,19 @@ import {
   Wifi,
 } from "lucide-react";
 import { ApiError, api } from "@/lib/api";
-import type { Alert, ImportJob, Incident, InfraOverview, OverviewMetrics, SeverityLevel, ThreatMapData, User } from "@/lib/types";
+import type {
+  Alert,
+  DockerContainerItem,
+  ImportJob,
+  Incident,
+  InfraMetricPoint,
+  InfraOverview,
+  OverviewMetrics,
+  SeverityLevel,
+  ThreatMapData,
+  User,
+  WebsiteItem,
+} from "@/lib/types";
 import { formatUtcTime, titleCase } from "@/lib/utils";
 import { useAuth } from "@/components/auth-provider";
 import { useTheme } from "@/components/theme-provider";
@@ -59,6 +71,11 @@ export default function OverviewPage() {
   const [users, setUsers] = useState<User[]>([]);
   const [threatMap, setThreatMap] = useState<ThreatMapData | null>(null);
   const [infraOverview, setInfraOverview] = useState<InfraOverview | null>(null);
+  const [websites, setWebsites] = useState<WebsiteItem[]>([]);
+  const [dockerContainers, setDockerContainers] = useState<DockerContainerItem[]>([]);
+  const [netDevices, setNetDevices] = useState<Array<{ id: string; ip_address: string | null; mac_address: string; hostname: string | null; status: string; is_known: boolean }>>([]);
+  const [infraMetrics, setInfraMetrics] = useState<InfraMetricPoint[]>([]);
+  const [infraTimeline, setInfraTimeline] = useState<Array<{ id: string; kind: string; severity: string; title: string; summary: string; asset_name: string; timestamp: string }>>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -80,7 +97,7 @@ export default function OverviewPage() {
     setError(null);
     try {
       const scopeImport = dataMode === "demo" ? selectedImportId || undefined : undefined;
-      const [impRes, ovRes, alRes, incRes, usrRes, tmRes, infRes] = await Promise.all([
+      const [impRes, ovRes, alRes, incRes, usrRes, tmRes, infRes, webRes, docRes, netRes, metRes, tlRes] = await Promise.all([
         api.listImports(50),
         api.getOverview({ import_id: scopeImport, data_mode: dataMode }),
         api.listAlerts({ import_id: scopeImport, data_mode: dataMode, limit: 25 }),
@@ -88,6 +105,11 @@ export default function OverviewPage() {
         api.listUsers(false, 100),
         api.getThreatMap({ data_mode: dataMode }).catch(() => null),
         api.getInfraOverview(dataMode).catch(() => null),
+        api.listInfraWebsites(dataMode).catch(() => null),
+        api.listDockerContainers(undefined, dataMode).catch(() => null),
+        api.listNetworkDevices(undefined, dataMode).catch(() => null),
+        api.queryInfraMetrics({ hours: 6, data_mode: dataMode }).catch(() => null),
+        api.getInfraTimeline(dataMode, 12).catch(() => null),
       ]);
       if (reqId !== reqIdRef.current) return; // ignore stale response from prior mode/filter
       setImports(impRes.items);
@@ -97,6 +119,11 @@ export default function OverviewPage() {
       setUsers(usrRes.items);
       setThreatMap(tmRes);
       setInfraOverview(infRes);
+      setWebsites(webRes?.items || []);
+      setDockerContainers(docRes?.items || []);
+      setNetDevices(netRes?.items || []);
+      setInfraMetrics(metRes?.items || []);
+      setInfraTimeline(tlRes?.items || []);
       setLastRefreshedAt(new Date());
     } catch (err) {
       if (reqId !== reqIdRef.current) return;
@@ -317,6 +344,153 @@ export default function OverviewPage() {
           </div>
         </Card>
       </div>
+
+      {/* Unified Live Infrastructure Monitoring Widgets (real DB data only; honest empty states) */}
+      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
+        {/* Website Monitoring Widget */}
+        <Card className="flex flex-col">
+          <CardHeader className="flex flex-row items-center justify-between py-2.5 px-4 border-b border-border">
+            <CardTitle className="text-xs font-semibold flex items-center gap-1.5">
+              <Globe2 className="h-3.5 w-3.5 text-primary" /> Websites
+            </CardTitle>
+            <Link href="/infrastructure/websites" className="text-[11px] text-primary hover:underline">Manage →</Link>
+          </CardHeader>
+          <div className="p-3 space-y-2 text-xs flex-1">
+            {websites.length === 0 ? (
+              <p className="text-muted">No websites enrolled in {dataMode} mode. <Link href="/infrastructure/websites" className="text-primary underline">Add website</Link>.</p>
+            ) : (
+              websites.slice(0, 4).map((w) => (
+                <div key={w.id} className="flex items-center justify-between gap-2 rounded-lg border border-border px-2.5 py-1.5">
+                  <div className="min-w-0">
+                    <div className="font-medium text-ink truncate">{w.name}</div>
+                    <div className="text-[10px] text-muted truncate">
+                      {w.latest_check?.status_code ? `HTTP ${w.latest_check.status_code}` : w.status}
+                      {w.latest_check?.response_time_ms != null ? ` · ${w.latest_check.response_time_ms} ms` : ""}
+                      {w.latest_check?.tls_days_remaining != null ? ` · TLS ${w.latest_check.tls_days_remaining}d` : ""}
+                    </div>
+                  </div>
+                  <span className={`h-2 w-2 rounded-full shrink-0 ${w.status === "online" ? "bg-emerald-500" : w.status === "offline" ? "bg-rose-500" : "bg-amber-500"}`} />
+                </div>
+              ))
+            )}
+          </div>
+        </Card>
+
+        {/* Server / Host Telemetry Widget */}
+        <Card className="flex flex-col">
+          <CardHeader className="flex flex-row items-center justify-between py-2.5 px-4 border-b border-border">
+            <CardTitle className="text-xs font-semibold flex items-center gap-1.5">
+              <Server className="h-3.5 w-3.5 text-primary" /> Server & Host Metrics
+            </CardTitle>
+            <Link href="/infrastructure/servers" className="text-[11px] text-primary hover:underline">Details →</Link>
+          </CardHeader>
+          <div className="p-3 space-y-2 text-xs flex-1">
+            {(() => {
+              const latest: Record<string, number> = {};
+              for (const m of infraMetrics) {
+                if (latest[m.metric_name] === undefined) latest[m.metric_name] = m.metric_value;
+              }
+              const entries = [
+                ["CPU", latest.cpu_percent, "%"],
+                ["RAM", latest.memory_percent, "%"],
+                ["Disk", latest.disk_percent, "%"],
+                ["Load 1m", latest.load_1m, ""],
+              ].filter(([, v]) => v !== undefined);
+              if (entries.length === 0) {
+                return <p className="text-muted">No host telemetry yet in {dataMode} mode. <Link href="/infrastructure/integrations" className="text-primary underline">Enroll collector</Link>.</p>;
+              }
+              return (
+                <div className="grid grid-cols-2 gap-2">
+                  {entries.map(([label, val, unit]) => (
+                    <div key={String(label)} className="rounded-lg border border-border px-2.5 py-2">
+                      <div className="text-[10px] text-muted">{label}</div>
+                      <div className="text-sm font-semibold tabular-nums text-ink">{Number(val).toFixed(1)}{unit}</div>
+                    </div>
+                  ))}
+                </div>
+              );
+            })()}
+          </div>
+        </Card>
+
+        {/* Wi-Fi & Network Devices Widget */}
+        <Card className="flex flex-col">
+          <CardHeader className="flex flex-row items-center justify-between py-2.5 px-4 border-b border-border">
+            <CardTitle className="text-xs font-semibold flex items-center gap-1.5">
+              <Wifi className="h-3.5 w-3.5 text-primary" /> Wi-Fi & Network
+            </CardTitle>
+            <Link href="/infrastructure/networks" className="text-[11px] text-primary hover:underline">Devices →</Link>
+          </CardHeader>
+          <div className="p-3 space-y-2 text-xs flex-1">
+            {netDevices.length === 0 ? (
+              <p className="text-muted">No local devices observed in {dataMode} mode. <Link href="/infrastructure/networks" className="text-primary underline">Open Networks</Link>.</p>
+            ) : (
+              <>
+                <div className="flex items-center justify-between text-[11px] text-muted">
+                  <span>Observed: <strong className="text-ink">{netDevices.length}</strong></span>
+                  <span>Unknown: <strong className="text-amber-500">{netDevices.filter((d) => !d.is_known).length}</strong></span>
+                </div>
+                {netDevices.slice(0, 3).map((d) => (
+                  <div key={d.id} className="flex items-center justify-between rounded-lg border border-border px-2.5 py-1.5">
+                    <span className="font-mono truncate text-ink">{d.ip_address || d.mac_address}</span>
+                    <span className="text-[10px] text-muted shrink-0 ml-2">{d.is_known ? "known" : "new"}</span>
+                  </div>
+                ))}
+              </>
+            )}
+          </div>
+        </Card>
+
+        {/* Docker Containers Widget */}
+        <Card className="flex flex-col">
+          <CardHeader className="flex flex-row items-center justify-between py-2.5 px-4 border-b border-border">
+            <CardTitle className="text-xs font-semibold flex items-center gap-1.5">
+              <Box className="h-3.5 w-3.5 text-primary" /> Docker Containers
+            </CardTitle>
+            <Link href="/infrastructure/docker" className="text-[11px] text-primary hover:underline">Containers →</Link>
+          </CardHeader>
+          <div className="p-3 space-y-2 text-xs flex-1">
+            {dockerContainers.length === 0 ? (
+              <p className="text-muted">No container snapshots in {dataMode} mode. <Link href="/infrastructure/docker" className="text-primary underline">Open Docker</Link>.</p>
+            ) : (
+              <>
+                <div className="flex items-center justify-between text-[11px] text-muted">
+                  <span>Running: <strong className="text-emerald-500">{dockerContainers.filter((c) => c.state === "running").length}</strong></span>
+                  <span>Stopped: <strong className="text-ink">{dockerContainers.filter((c) => c.state !== "running").length}</strong></span>
+                </div>
+                {dockerContainers.slice(0, 3).map((c) => (
+                  <div key={c.container_name} className="flex items-center justify-between rounded-lg border border-border px-2.5 py-1.5">
+                    <span className="font-mono truncate text-ink">{c.container_name}</span>
+                    <span className={`text-[10px] shrink-0 ml-2 ${c.state === "running" ? "text-emerald-500" : "text-rose-500"}`}>{c.state}</span>
+                  </div>
+                ))}
+              </>
+            )}
+          </div>
+        </Card>
+      </div>
+
+      {/* Unified Operational Timeline (when real infra telemetry exists) */}
+      {infraTimeline.length > 0 && (
+        <Card>
+          <CardHeader className="flex flex-row items-center justify-between py-2.5 px-4 border-b border-border">
+            <CardTitle className="text-xs font-semibold">Recent Infrastructure Telemetry ({infraTimeline.length})</CardTitle>
+            <Link href="/infrastructure/command-center" className="text-[11px] text-primary hover:underline">Full Timeline →</Link>
+          </CardHeader>
+          <div className="divide-y divide-border/60 px-4 py-1 text-xs max-h-56 overflow-y-auto">
+            {infraTimeline.slice(0, 6).map((ev) => (
+              <div key={ev.id} className="py-2 flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <span className="font-medium text-ink">{ev.title}</span>
+                  <span className="text-muted ml-1.5">({ev.asset_name})</span>
+                  <div className="text-[11px] text-muted truncate">{ev.summary}</div>
+                </div>
+                <span className="text-[10px] text-muted shrink-0 tabular-nums">{new Date(ev.timestamp).toLocaleTimeString()}</span>
+              </div>
+            ))}
+          </div>
+        </Card>
+      )}
 
       {!loading && totalEvents === 0 && alerts.length === 0 ? (
         <Card className="p-6">

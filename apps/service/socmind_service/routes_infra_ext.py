@@ -94,8 +94,20 @@ def ingest_network(
 
     new_devices = 0
     updated_devices = 0
+    # Deduplicate by MAC within the same batch (e.g. dual-stack IPv4 + IPv6 neighbor entries)
+    deduped_devices: dict[str, NetworkDeviceItem] = {}
     for d in body.devices:
         mac = d.mac_address.strip().lower()
+        prev = deduped_devices.get(mac)
+        if prev is None:
+            deduped_devices[mac] = d
+        else:
+            prev_is_v4 = bool(prev.ip_address and ":" not in prev.ip_address)
+            cur_is_v4 = bool(d.ip_address and ":" not in d.ip_address)
+            if (cur_is_v4 and not prev_is_v4) or (d.status == "online" and prev.status != "online"):
+                deduped_devices[mac] = d
+
+    for mac, d in deduped_devices.items():
         existing = db.scalar(
             select(NetworkDevice).where(NetworkDevice.asset_id == asset.id, NetworkDevice.mac_address == mac)
         )
