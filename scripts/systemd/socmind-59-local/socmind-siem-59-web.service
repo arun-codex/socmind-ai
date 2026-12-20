@@ -1,0 +1,19 @@
+[Unit]
+Description=SOCMind 5.9 isolated local dashboard
+Wants=socmind-siem-59-api.service
+After=socmind-siem-59-api.service
+StartLimitIntervalSec=0
+[Service]
+Type=simple
+TimeoutStartSec=150s
+WorkingDirectory=/mnt/Projects/SOCMind-Ai-5-9/apps/web
+UMask=0077
+Environment=API_INTERNAL_URL=http://127.0.0.1:18159
+Environment=NEXT_TELEMETRY_DISABLED=1
+ExecStartPre=/bin/sh -c 'for i in $(seq 1 30); do /usr/bin/curl --fail --silent --max-time 2 --output /dev/null http://127.0.0.1:18159/api/v1/health && exit 0; sleep 2; done; exit 1'
+ExecStart=/usr/bin/node node_modules/next/dist/bin/next start --hostname 127.0.0.1 --port 13159
+Restart=always
+RestartSec=15s
+NoNewPrivileges=true
+[Install]
+WantedBy=default.target

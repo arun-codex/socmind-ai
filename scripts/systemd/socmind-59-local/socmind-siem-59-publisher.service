@@ -1,0 +1,20 @@
+[Unit]
+Description=SOCMind 5.9 local SIEM finding publisher
+Wants=socmind-siem-59-api.service socmind-edge-intelligence.service
+After=socmind-siem-59-api.service socmind-edge-intelligence.service
+StartLimitIntervalSec=0
+[Service]
+Type=simple
+TimeoutStartSec=150s
+WorkingDirectory=/mnt/Projects/SOCMind-Ai-5-9
+EnvironmentFile=%h/.config/socmind-siem-59/publisher.env
+Environment=SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
+UMask=0077
+ExecStartPre=/bin/sh -c 'for i in $(seq 1 30); do /usr/bin/curl --fail --silent --max-time 2 --output /dev/null http://127.0.0.1:18159/api/v1/health && exit 0; sleep 2; done; exit 1'
+ExecStart=%h/.local/share/socmind-siem-59/venv/bin/python collector/edge_siem_publish.py --origin http://127.0.0.1:18159 --asset-id ${SOCMIND_SIEM_ASSET_ID} --token-file %h/.config/socmind-siem-59/edge-token --local-test --send --follow
+Restart=always
+RestartPreventExitStatus=77
+RestartSec=60s
+NoNewPrivileges=true
+[Install]
+WantedBy=default.target

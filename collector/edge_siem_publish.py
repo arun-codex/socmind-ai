@@ -92,7 +92,8 @@ def main():
             statuses=send(client,url,token,messages) if a.send else []
             print(json.dumps({"findings":len(messages),"sent":a.send,"http_statuses":statuses}),flush=True)
             if any(s in (401,403) for s in statuses):
-                raise SystemExit(1)
+                # EX_NOPERM: let service supervision stop until token replacement.
+                raise SystemExit(77)
             ok=all(s==200 for s in statuses)
             if not a.follow:
                 raise SystemExit(0 if ok else 1)

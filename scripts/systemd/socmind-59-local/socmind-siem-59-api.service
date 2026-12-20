@@ -1,0 +1,15 @@
+[Unit]
+Description=SOCMind 5.9 isolated local API
+StartLimitIntervalSec=0
+[Service]
+Type=simple
+WorkingDirectory=/mnt/Projects/SOCMind-Ai-5-9/apps/service
+EnvironmentFile=%h/.config/socmind-siem-59/api.env
+UMask=0077
+ExecStartPre=/usr/bin/docker exec socmind_59_pg pg_isready -q
+ExecStart=%h/.local/share/socmind-siem-59/venv/bin/python -m uvicorn socmind_service.main:app --host 127.0.0.1 --port 18159
+Restart=always
+RestartSec=15s
+NoNewPrivileges=true
+[Install]
+WantedBy=default.target
