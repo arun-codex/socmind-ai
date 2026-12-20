@@ -147,3 +147,58 @@ def test_viewer_blocked_from_live_overview_and_alerts(lab_client: TestClient):
     assert lab_client.get("/api/v1/overview?data_mode=live").status_code == 403
     assert lab_client.get("/api/v1/alerts?data_mode=live").status_code == 403
     assert lab_client.get("/api/v1/overview?data_mode=demo").status_code == 200
+
+
+def test_website_security_headers_helper():
+    import httpx
+    from socmind_service.routes_infra import SECURITY_HEADER_NAMES, _inspect_security_headers
+
+    headers = httpx.Headers({
+        "Strict-Transport-Security": "max-age=31536000; includeSubDomains",
+        "X-Content-Type-Options": "nosniff",
+        "X-Frame-Options": "DENY",
+        "Referrer-Policy": "strict-origin-when-cross-origin",
+        # intentionally omit Content-Security-Policy
+    })
+    parsed = _inspect_security_headers(headers)
+    assert tuple(parsed.keys()) == SECURITY_HEADER_NAMES
+    assert parsed["strict-transport-security"] == "max-age=31536000; includeSubDomains"
+    assert parsed["x-content-type-options"] == "nosniff"
+    assert parsed["x-frame-options"] == "DENY"
+    assert parsed["referrer-policy"] == "strict-origin-when-cross-origin"
+    assert parsed["content-security-policy"] is None
+
+
+def test_infra_incident_resolve_records_audit(lab_client: TestClient):
+    from socmind_service.models import InfraAsset, InfraIncident
+
+    r = lab_client.post("/api/v1/session/login", json={"handle": "admin", "password": "AdminStrong!Pass412"})
+    assert r.status_code == 200
+    csrf = r.json()["csrf_token"]
+
+    with session_scope() as db:
+        asset = InfraAsset(
+            name="Test Host 413",
+            asset_type="vm",
+            target="192.0.2.50",
+            data_mode="live",
+            status="degraded",
+        )
+        db.add(asset)
+        db.flush()
+        inc = InfraIncident(
+            asset_id=asset.id,
+            incident_type="high_cpu",
+            severity="medium",
+            title="Sustained CPU",
+            summary="CPU above 90%",
+            status="open",
+        )
+        db.add(inc)
+        db.commit()
+        inc_id = str(inc.id)
+
+    res = lab_client.post(f"/api/v1/infra/incidents/{inc_id}/resolve", headers={"X-CSRF-Token": csrf})
+    assert res.status_code == 200, res.text
+    assert res.json()["status"] == "resolved"
+    assert res.json()["resolved_at"] is not None

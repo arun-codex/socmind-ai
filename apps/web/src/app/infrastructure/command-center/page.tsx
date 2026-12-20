@@ -39,6 +39,7 @@ export default function CommandCenterPage() {
   const [timeline, setTimeline] = useState<TimelineItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [resolvingId, setResolvingId] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -64,6 +65,20 @@ export default function CommandCenterPage() {
   const stream = useInfraStream(() => {
     void load();
   });
+
+  const handleResolve = async (timelineId: string) => {
+    const incidentId = timelineId.startsWith("inc-") ? timelineId.slice(4) : timelineId;
+    setResolvingId(timelineId);
+    setError(null);
+    try {
+      await api.resolveInfraIncident(incidentId);
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to resolve incident.");
+    } finally {
+      setResolvingId(null);
+    }
+  };
 
   const statTiles = [
     { label: "Total Assets", value: overview?.total_assets ?? 0, href: "/infrastructure/integrations", icon: Activity },
@@ -162,9 +177,21 @@ export default function CommandCenterPage() {
                   <span className="text-xs text-muted ml-2">({ev.asset_name})</span>
                   <div className="text-xs text-muted">{ev.summary}</div>
                 </div>
-                <div className="text-right text-xs text-muted tabular-nums">
-                  <div className="uppercase font-semibold">{ev.severity}</div>
-                  <div>{new Date(ev.timestamp).toLocaleString()}</div>
+                <div className="flex items-center gap-3">
+                  {ev.kind === "incident" && ev.status === "open" && (
+                    <Button
+                      variant="default"
+                      size="sm"
+                      disabled={resolvingId === ev.id}
+                      onClick={() => void handleResolve(ev.id)}
+                    >
+                      {resolvingId === ev.id ? "Resolving…" : "Resolve"}
+                    </Button>
+                  )}
+                  <div className="text-right text-xs text-muted tabular-nums">
+                    <div className="uppercase font-semibold">{ev.severity}</div>
+                    <div>{new Date(ev.timestamp).toLocaleString()}</div>
+                  </div>
                 </div>
               </div>
             ))}

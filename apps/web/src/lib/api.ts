@@ -649,6 +649,10 @@ export const api = {
     const qs = status ? `?status=${status}` : "";
     return request<{ items: import("./types").InfraIncident[]; total: number }>(`/infra/incidents${qs}`);
   },
+  resolveInfraIncident: (incidentId: string) =>
+    request<{ id: string; status: string; resolved_at: string }>(`/infra/incidents/${incidentId}/resolve`, {
+      method: "POST",
+    }),
   listNetworkDevices: (asset_id?: string, data_mode: DataMode = "live") => {
     const params = new URLSearchParams({ data_mode });
     if (asset_id) params.set("asset_id", asset_id);

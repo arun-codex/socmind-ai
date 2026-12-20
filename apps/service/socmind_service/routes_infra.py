@@ -935,6 +935,19 @@ def list_websites(
     return {"items": items, "total": len(items)}
 
 
+SECURITY_HEADER_NAMES: tuple[str, ...] = (
+    "strict-transport-security",
+    "content-security-policy",
+    "x-frame-options",
+    "x-content-type-options",
+    "referrer-policy",
+)
+
+
+def _inspect_security_headers(headers: httpx.Headers) -> dict[str, str | None]:
+    return {name: (headers.get(name)[:160] if headers.get(name) is not None else None) for name in SECURITY_HEADER_NAMES}
+
+
 @router_infra.post("/websites/{asset_id}/check", dependencies=[Depends(require_csrf)])
 def run_website_check(
     asset_id: uuid.UUID,
@@ -955,12 +968,14 @@ def run_website_check(
     error_message: str | None = None
     tls_expiry: datetime | None = None
     tls_days: int | None = None
+    security_headers: dict[str, str | None] = {}
 
     try:
         with httpx.Client(timeout=httpx.Timeout(10.0, connect=5.0), follow_redirects=False, verify=True) as client:
             resp = client.get(asset.target, headers={"User-Agent": "SOCMind-AI-HealthProbe/4.0"})
             status_code = resp.status_code
             is_up = 200 <= resp.status_code < 400
+            security_headers = _inspect_security_headers(resp.headers)
     except httpx.HTTPError as exc:
         error_message = str(exc)[:280]
 
@@ -983,6 +998,15 @@ def run_website_check(
     )
     db.add(chk)
     asset.last_seen_at = now
+    if security_headers:
+        meta = dict(asset.metadata_json or {})
+        meta["last_security_headers"] = {
+            "checked_at": now.isoformat(),
+            "headers": security_headers,
+            "present_count": sum(1 for v in security_headers.values() if v),
+            "expected_count": len(SECURITY_HEADER_NAMES),
+        }
+        asset.metadata_json = meta
     if is_up:
         asset.status = "degraded" if (tls_days is not None and tls_days < 14) else "online"
         _resolve_open_incidents(db, asset_id=asset.id, incident_type="website_down")
@@ -1007,6 +1031,7 @@ def run_website_check(
         "response_time_ms": elapsed_ms,
         "tls_expiry_at": tls_expiry.isoformat() if tls_expiry else None,
         "tls_days_remaining": tls_days,
+        "security_headers": security_headers,
         "error_message": error_message,
     }
 
