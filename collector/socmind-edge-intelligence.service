@@ -1,0 +1,14 @@
+[Unit]
+Description=SOCMind local network and Syslog intelligence
+After=network-online.target socmind-secure-edge.service
+
+[Service]
+Type=simple
+UMask=0077
+ExecStart=/usr/bin/python3 %h/.local/share/socmind-edge-intelligence/edge_soc_intelligence.py observe --interface wlan0 --interval 60
+Restart=on-failure
+RestartSec=30
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target
