@@ -125,6 +125,7 @@ def test_router_ingest_scope_dedup_reboot_and_viewer_block(rtr_client):
         json={
             "asset_id": ctx["a1"],
             "recorded_at": t2.isoformat(),
+            "capabilities": {"router_auth_session": True},
             "uptime_seconds": 120,
             "wan_up": True,
             "wan_rx_bytes": 1_125_000,
@@ -154,3 +155,4 @@ def test_router_ingest_scope_dedup_reboot_and_viewer_block(rtr_client):
     assert any(e["incident_type"] == "router_reboot" for e in evs)
     assert any(e["incident_type"].startswith("router_sec_") for e in evs)
     assert any(e["incident_type"].startswith("new_device_") for e in evs)
+
