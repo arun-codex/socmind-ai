@@ -528,6 +528,19 @@ async def github_intel_webhook(
         )
     )
 
+    # Auto-discover newly created / added repos via installation events
+    if event_name in ("installation", "installation_repositories"):
+        from socmind_service.models import GitHubInstallation
+        from socmind_service.routes_github_account import upsert_discovered_repos
+
+        acct = (payload.get("installation") or {}).get("account") or {}
+        acct_login = str(acct.get("login") or "").strip()
+        inst = db.scalar(select(GitHubInstallation).where(GitHubInstallation.account_login == acct_login)) if acct_login else None
+        added_repos = payload.get("repositories_added") or payload.get("repositories") or []
+        summary = upsert_discovered_repos(db, installation=inst, repos=added_repos, data_mode="live")
+        db.commit()
+        return {"ok": True, "duplicate": False, "event": event_name, "auto_discovered": summary}
+
     asset = db.scalar(
         select(InfraAsset).where(
             InfraAsset.asset_type == "github_repo", InfraAsset.target == repo_name

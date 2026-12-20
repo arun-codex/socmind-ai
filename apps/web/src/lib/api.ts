@@ -1114,4 +1114,66 @@ export const api = {
     request<{ id: string; status: string }>(`/github/mgmt/operations/${encodeURIComponent(opId)}/cancel`, {
       method: "POST",
     }),
+
+  // Phase 6.3 Account-Wide GitHub Discovery & Bulk Controls
+  ghAccountOverview: (data_mode: DataMode = "live", q?: string) => {
+    const qs = new URLSearchParams({ data_mode });
+    if (q) qs.set("q", q);
+    return request<{
+      totals: {
+        total: number;
+        excluded: number;
+        read_only: number;
+        archived: number;
+        forks: number;
+        templates: number;
+        production: number;
+      };
+      repositories: Array<{
+        asset_id: string;
+        repo_full_name: string;
+        visibility: string | null;
+        auth_status: string;
+        excluded: boolean;
+        read_only: boolean;
+        is_archived: boolean;
+        is_fork: boolean;
+        is_template: boolean;
+        is_production: boolean;
+        health_score: number;
+        open_alerts: number;
+      }>;
+      timeline: Array<{
+        id: string;
+        repo_full_name: string;
+        event_type: string;
+        severity: string;
+        summary: string;
+        occurred_at: string;
+      }>;
+    }>(`/github/account/overview?${qs.toString()}`);
+  },
+  ghAccountDiscover: (accountLogin: string, data_mode: DataMode = "live") =>
+    request<{
+      account_login: string;
+      discovered: number;
+      created: number;
+      updated: number;
+      archived: number;
+      forks: number;
+      templates: number;
+    }>(`/github/account/${encodeURIComponent(accountLogin)}/discover?data_mode=${data_mode}`, { method: "POST" }),
+  ghRepoControl: (assetId: string, body: { excluded?: boolean; read_only?: boolean; is_production?: boolean }) =>
+    request<{ asset_id: string; excluded: boolean; read_only: boolean; is_production: boolean }>(
+      `/github/account/repos/${encodeURIComponent(assetId)}/control`,
+      { method: "PATCH", body: JSON.stringify(body) }
+    ),
+  ghBulkPlan: (body: { asset_ids: string[]; action: string; dry_run: boolean }) =>
+    request<{
+      dry_run: boolean;
+      planned_count: number;
+      skipped_count: number;
+      planned: Array<{ repo: string; action: string; sensitive: boolean }>;
+      skipped: Array<{ repo?: string; reason: string }>;
+    }>("/github/account/bulk/plan", { method: "POST", body: JSON.stringify(body) }),
 };

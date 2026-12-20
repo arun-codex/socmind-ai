@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 
 type MgmtStatus = Awaited<ReturnType<typeof api.ghMgmtStatus>>;
 type MgmtOp = Awaited<ReturnType<typeof api.ghMgmtOperations>>["items"][number];
+type AccountOverview = Awaited<ReturnType<typeof api.ghAccountOverview>>;
 
 const ACTIONS = [
   "file_write",
@@ -33,7 +34,12 @@ export function GitHubMgmtPanel() {
 
   const [status, setStatus] = useState<MgmtStatus | null>(null);
   const [ops, setOps] = useState<MgmtOp[]>([]);
-  const [repo, setRepo] = useState("arun-codex/socmind-ai");
+  const [account, setAccount] = useState<AccountOverview | null>(null);
+  const [accountLogin, setAccountLogin] = useState("");
+  const [repoSearch, setRepoSearch] = useState("");
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [bulkPreview, setBulkPreview] = useState<Awaited<ReturnType<typeof api.ghBulkPlan>> | null>(null);
+  const [repo, setRepo] = useState("");
   const [action, setAction] = useState("file_write");
   const [targetRef, setTargetRef] = useState("");
   const [diffPreview, setDiffPreview] = useState("");
@@ -43,15 +49,56 @@ export function GitHubMgmtPanel() {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [s, o] = await Promise.all([api.ghMgmtStatus(), api.ghMgmtOperations()]);
+      const [s, o, a] = await Promise.all([
+        api.ghMgmtStatus(),
+        api.ghMgmtOperations(),
+        api.ghAccountOverview("live", repoSearch || undefined),
+      ]);
       setStatus(s);
       setOps(o.items);
+      setAccount(a);
     } catch (e: unknown) {
       setMsg({ kind: "err", text: e instanceof Error ? e.message : "Failed to load management status." });
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [repoSearch]);
+
+  const discover = async () => {
+    if (!accountLogin.trim()) return;
+    setMsg(null);
+    try {
+      const r = await api.ghAccountDiscover(accountLogin.trim(), "live");
+      setMsg({
+        kind: "ok",
+        text: `Discovered ${r.discovered} repo(s) for ${r.account_login} (new=${r.created}, updated=${r.updated}, archived=${r.archived}, forks=${r.forks}, templates=${r.templates}).`,
+      });
+      await load();
+    } catch (e: unknown) {
+      setMsg({ kind: "err", text: e instanceof Error ? e.message : "Discovery failed." });
+    }
+  };
+
+  const toggleControl = async (assetId: string, patch: { excluded?: boolean; read_only?: boolean; is_production?: boolean }) => {
+    setMsg(null);
+    try {
+      await api.ghRepoControl(assetId, patch);
+      await load();
+    } catch (e: unknown) {
+      setMsg({ kind: "err", text: e instanceof Error ? e.message : "Failed to update repository control." });
+    }
+  };
+
+  const runBulkDryRun = async () => {
+    if (selectedIds.length === 0) return;
+    setMsg(null);
+    try {
+      const res = await api.ghBulkPlan({ asset_ids: selectedIds, action, dry_run: true });
+      setBulkPreview(res);
+    } catch (e: unknown) {
+      setMsg({ kind: "err", text: e instanceof Error ? e.message : "Bulk preview failed." });
+    }
+  };
 
   useEffect(() => {
     void load();
@@ -105,6 +152,71 @@ export function GitHubMgmtPanel() {
         <div className={`rounded-lg border px-3 py-2 ${msg.kind === "ok" ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300" : "border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-300"}`}>
           {msg.text}
         </div>
+      )}
+
+      {isAdmin && (
+        <Card className="p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="font-semibold text-sm text-ink">
+              Account-Wide Repository Discovery ({account?.totals.total ?? 0} discovered · {account?.totals.read_only ?? 0} read-only · {account?.totals.archived ?? 0} archived · {account?.totals.excluded ?? 0} excluded)
+            </div>
+            <div className="flex items-center gap-2">
+              <input
+                value={accountLogin}
+                onChange={(e) => setAccountLogin(e.target.value)}
+                placeholder="GitHub account/org login"
+                className="rounded border border-border bg-surface px-2.5 py-1 text-xs"
+              />
+              <Button variant="primary" size="sm" onClick={() => void discover()}>Discover All Repos</Button>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              value={repoSearch}
+              onChange={(e) => setRepoSearch(e.target.value)}
+              placeholder="Search repositories across account..."
+              className="flex-1 min-w-[200px] rounded border border-border bg-surface px-2.5 py-1 text-xs"
+            />
+            <Button variant="default" size="sm" disabled={selectedIds.length === 0} onClick={() => void runBulkDryRun()}>
+              Bulk Dry-Run ({selectedIds.length})
+            </Button>
+          </div>
+          {bulkPreview && (
+            <div className="rounded border border-amber-500/40 bg-amber-500/10 p-2.5 text-[11px] text-ink">
+              <strong>Dry-Run Preview:</strong> {bulkPreview.planned_count} eligible · {bulkPreview.skipped_count} skipped (read-only/archived/excluded).
+            </div>
+          )}
+          {(account?.repositories ?? []).length > 0 && (
+            <div className="max-h-60 overflow-y-auto divide-y divide-border/60">
+              {account?.repositories.map((r) => (
+                <div key={r.asset_id} className="py-1.5 flex flex-wrap items-center justify-between gap-2">
+                  <label className="flex items-center gap-2 min-w-0">
+                    <input
+                      type="checkbox"
+                      checked={selectedIds.includes(r.asset_id)}
+                      onChange={(e) =>
+                        setSelectedIds((prev) => (e.target.checked ? [...prev, r.asset_id] : prev.filter((x) => x !== r.asset_id)))
+                      }
+                    />
+                    <span className="font-medium text-ink truncate">{r.repo_full_name}</span>
+                    <span className="text-[10px] text-muted">health {r.health_score}</span>
+                    {r.is_archived && <span className="rounded bg-slate-500/15 px-1 text-[10px]">archived</span>}
+                    {r.is_fork && <span className="rounded bg-slate-500/15 px-1 text-[10px]">fork</span>}
+                    {r.is_template && <span className="rounded bg-slate-500/15 px-1 text-[10px]">template</span>}
+                  </label>
+                  <div className="flex items-center gap-1.5">
+                    <Button variant="default" size="sm" onClick={() => void toggleControl(r.asset_id, { read_only: !r.read_only })} disabled={r.is_archived}>
+                      {r.read_only ? "Read-Only" : "RW"}
+                    </Button>
+                    <Button variant="default" size="sm" onClick={() => void toggleControl(r.asset_id, { excluded: !r.excluded })}>
+                      {r.excluded ? "Excluded" : "Active"}
+                    </Button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </Card>
       )}
 
       {isAdmin && (

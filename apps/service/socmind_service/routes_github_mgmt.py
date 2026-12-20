@@ -27,7 +27,7 @@ from sqlalchemy.orm import Session
 from socmind_service.audit import record_audit
 from socmind_service.config import get_settings
 from socmind_service.db import get_db
-from socmind_service.models import GitHubMgmtOperation
+from socmind_service.models import GitHubMgmtOperation, GitHubRepoControl, InfraAsset
 from socmind_service.security import (
     AuthContext,
     get_request_id,
@@ -190,6 +190,13 @@ def plan_operation(
     repo = body.repo_full_name.strip()
     if not REPO_RE.fullmatch(repo):
         _err(422, "INVALID_REPO_NAME", "Repository must match 'owner/repo'.")
+
+    # Enforce per-repo read-only / archived restrictions
+    repo_asset = db.scalar(select(InfraAsset).where(InfraAsset.asset_type == "github_repo", InfraAsset.target == repo))
+    if repo_asset:
+        ctrl = db.get(GitHubRepoControl, repo_asset.id)
+        if ctrl and (ctrl.read_only or ctrl.is_archived):
+            _err(403, "REPO_READ_ONLY", f"Repository '{repo}' is read-only or archived; write operation refused.")
 
     # Never allow secret values in metadata!
     forbidden_keys = {"secret", "secret_value", "token", "password", "private_key"}

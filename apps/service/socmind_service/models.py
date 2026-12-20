@@ -1136,3 +1136,44 @@ class GitHubMgmtOperation(Base):
         ),
         Index("idx_gh_mgmt_repo_time", "repo_full_name", "created_at"),
     )
+
+
+class GitHubInstallation(Base):
+    """Authorized GitHub App account or organization installation."""
+    __tablename__ = "github_installations"
+
+    id: Mapped[uuid.UUID] = mapped_column(GUID(), primary_key=True, default=uuid.uuid4)
+    installation_id: Mapped[int | None] = mapped_column(BigInteger, unique=True, nullable=True)
+    account_login: Mapped[str] = mapped_column(String(120), unique=True, nullable=False)
+    account_type: Mapped[str] = mapped_column(String(24), nullable=False, default="User")
+    access_scope: Mapped[str] = mapped_column(String(24), nullable=False, default="all")
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="active")
+    last_synced_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+
+    __table_args__ = (
+        CheckConstraint("account_type IN ('User','Organization')", name="ck_gh_inst_type"),
+        CheckConstraint("access_scope IN ('all','selected')", name="ck_gh_inst_scope"),
+    )
+
+
+class GitHubRepoControl(Base):
+    """Per-repository monitoring exclusion, read-only lock, flags, and health score."""
+    __tablename__ = "github_repo_controls"
+
+    asset_id: Mapped[uuid.UUID] = mapped_column(
+        GUID(), ForeignKey("infra_assets.id", ondelete="CASCADE"), primary_key=True
+    )
+    installation_id: Mapped[uuid.UUID | None] = mapped_column(
+        GUID(), ForeignKey("github_installations.id", ondelete="SET NULL"), nullable=True
+    )
+    repo_full_name: Mapped[str] = mapped_column(String(180), nullable=False)
+    excluded: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    read_only: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    is_archived: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    is_fork: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    is_template: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    is_production: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    health_score: Mapped[int] = mapped_column(Integer, nullable=False, default=100)
+    capabilities_json: Mapped[dict] = mapped_column(JSONBType(), nullable=False, default=dict)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)

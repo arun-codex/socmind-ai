@@ -20,6 +20,7 @@ from socmind_service.routes_edge_intel import router_edge
 from socmind_service.routes_nac import router_nac
 from socmind_service.routes_github_intel import router_github_intel
 from socmind_service.routes_github_mgmt import router_github_mgmt
+from socmind_service.routes_github_account import router_github_account
 from socmind_service.routes_phase3 import router_v3
 from socmind_service.security import get_request_id
 from socmind_service.seed import ensure_seed_data
@@ -108,3 +109,4 @@ app.include_router(router_edge)
 app.include_router(router_nac)
 app.include_router(router_github_intel)
 app.include_router(router_github_mgmt)
+app.include_router(router_github_account)
