@@ -805,6 +805,8 @@ async def stream_alerts(
     data_mode: Literal["demo", "live"] = "demo",
     ctx: AuthContext = Depends(require_staff),
 ) -> StreamingResponse:
+    if ctx.user.role == "viewer" and data_mode == "live":
+        raise api_error(403, "FORBIDDEN", "Viewers cannot access live alerts.")
     q = sse_broker.subscribe_alerts()
     watermark_ts = datetime.now(timezone.utc)
     seen_versions: dict[str, int] = {}
@@ -1269,7 +1271,7 @@ def get_threat_map_data(
     if data_mode == "live" and _ctx.user.role == "viewer":
         raise api_error(403, "FORBIDDEN", "Viewer role cannot access live threat map telemetry.")
 
-    base_stmt = select(Alert).where(Alert.data_mode == data_mode)
+    base_stmt = select(Alert).where(Alert.data_mode == data_mode, Alert.rule_version != "edge-5.9")
     if severity:
         sev_vals = [s.strip().lower() for s in severity.split(",") if s.strip()]
         if sev_vals:

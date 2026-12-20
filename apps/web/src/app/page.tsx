@@ -146,7 +146,7 @@ export default function OverviewPage() {
     const rows = alerts
       .map(
         (a) =>
-          `"${a.id}","${a.window_start}","${a.source_ip}","${a.asset_ref}","${a.severity}",${a.risk},"${a.state}","${a.rule_ids.join(" ")}"`
+          `"${a.id}","${a.window_start}","${a.facts.edge_intelligence ? "Local observation" : a.source_ip}","${a.facts.edge_asset_name || a.asset_ref}","${a.severity}",${a.risk},"${a.state}","${a.rule_ids.join(" ")}"`
       )
       .join("\n");
     const blob = new Blob([header + rows], { type: "text/csv;charset=utf-8" });
@@ -167,6 +167,7 @@ export default function OverviewPage() {
   const totalGroups = alerts[0]?.facts.batch_group_count;
 
   const getRuleDisplay = (a: Alert) => {
+    if (a.facts.edge_intelligence) return { label: a.facts.edge_title || "Edge review", Icon: KeyRound };
     const r = a.rule_ids;
     if (r.includes("R3") && r.includes("R2")) return { label: "Multi-account login followed by success", Icon: UsersRound };
     if (r.includes("R3")) return { label: "Success after repeated failures", Icon: LockKeyholeOpen };
@@ -633,7 +634,7 @@ export default function OverviewPage() {
                   </div>
                   <div className="text-[0.9rem] font-semibold text-ink truncate mt-0.5">
                     {titleCase(topOpenAlert.asset_ref)} · {topOpenAlert.rule_ids.join(" · ")} ·{" "}
-                    <span className="text-muted font-medium tabular-nums">{topOpenAlert.source_ip}</span>
+                    <span className="text-muted font-medium tabular-nums">{topOpenAlert.facts.edge_intelligence ? "Local observation" : topOpenAlert.source_ip}</span>
                   </div>
                 </div>
               </div>
@@ -735,7 +736,7 @@ export default function OverviewPage() {
                             <td className="py-3.5 px-3">
                               <SeverityBadge severity={a.severity} />
                             </td>
-                            <td className="py-3.5 px-3 tabular-nums font-medium">{a.source_ip}</td>
+                            <td className="py-3.5 px-3 tabular-nums font-medium">{a.facts.edge_intelligence ? "Local observation" : a.source_ip}</td>
                             <td className="py-3.5 px-3">{titleCase(a.asset_ref)}</td>
                             <td className="py-3.5 px-3 font-medium text-ink">{a.rule_ids.join(" ")}</td>
                             <td className="py-3.5 px-3">
@@ -771,7 +772,7 @@ export default function OverviewPage() {
                           <div className="min-w-0 flex-1">
                             <div className="font-semibold text-ink text-[0.9rem] leading-snug">{label}</div>
                             <div className="text-[0.78rem] text-muted tabular-nums mt-0.5">
-                              {a.source_ip} · {a.asset_ref} · {formatUtcTime(a.window_start)} UTC
+                              {a.facts.edge_intelligence ? "Local observation" : a.source_ip} · {a.facts.edge_asset_name || a.asset_ref} · {formatUtcTime(a.window_start)} UTC
                             </div>
                           </div>
                         </div>

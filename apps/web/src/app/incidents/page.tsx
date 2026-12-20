@@ -3,6 +3,7 @@
 import React, { Suspense, useCallback, useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { ChevronRight, FolderKanban, FolderOpen, ShieldAlert } from "lucide-react";
+import { useInfraStream } from "@/components/infra/use-infra-stream";
 import { ApiError, api } from "@/lib/api";
 import type { Alert, Incident, IncidentState, User } from "@/lib/types";
 import { formatUtcDateTime } from "@/lib/utils";
@@ -64,6 +65,9 @@ function IncidentsContent() {
   useEffect(() => {
     void loadData();
   }, [loadData]);
+  useInfraStream((event) => {
+    if (event.type === "edge_intel_alert" && event.data_mode === dataMode) void loadData();
+  }, dataMode === "live");
 
   return (
     <>

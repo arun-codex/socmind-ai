@@ -546,6 +546,8 @@ def get_overview(
 ) -> MetricsOut:
     if _ctx.user.role == "viewer" and data_mode == "live":
         raise api_error(403, "FORBIDDEN", "Viewers cannot access live security overview metrics.")
+    if _ctx.user.role == "viewer":
+        data_mode = "demo"
     alert_filters = []
     event_filters = []
     if import_id is not None:
@@ -686,6 +688,8 @@ def list_alerts(
 ) -> PaginatedAlerts:
     if _ctx.user.role == "viewer" and data_mode == "live":
         raise api_error(403, "FORBIDDEN", "Viewers cannot access live alerts.")
+    if _ctx.user.role == "viewer":
+        data_mode = "demo"
     offset = _decode_cursor(cursor, request)
     filters = []
     if import_id is not None:
@@ -734,6 +738,8 @@ def get_alert(
     alert = db.get(Alert, id)
     if alert is None:
         raise api_error(404, "NOT_FOUND", "Alert not found.", request)
+    if _ctx.user.role == "viewer" and alert.data_mode == "live":
+        raise api_error(403, "FORBIDDEN", "Viewers cannot access live evidence.", request)
     return _to_alert_out(alert)
 
 
@@ -820,8 +826,11 @@ def list_alert_events(
     _ctx: AuthContext = Depends(require_staff),
     db: Session = Depends(get_db),
 ) -> PaginatedEvents:
-    if db.get(Alert, id) is None:
+    alert = db.get(Alert, id)
+    if alert is None:
         raise api_error(404, "NOT_FOUND", "Alert not found.", request)
+    if _ctx.user.role == "viewer" and alert.data_mode == "live":
+        raise api_error(403, "FORBIDDEN", "Viewers cannot access live evidence.", request)
     offset = _decode_cursor(cursor, request)
     rows = db.scalars(
         select(Event)
@@ -860,8 +869,11 @@ def list_alert_notes(
     _ctx: AuthContext = Depends(require_staff),
     db: Session = Depends(get_db),
 ) -> PaginatedNotes:
-    if db.get(Alert, id) is None:
+    alert = db.get(Alert, id)
+    if alert is None:
         raise api_error(404, "NOT_FOUND", "Alert not found.", request)
+    if _ctx.user.role == "viewer" and alert.data_mode == "live":
+        raise api_error(403, "FORBIDDEN", "Viewers cannot access live evidence.", request)
     offset = _decode_cursor(cursor, request)
     rows = db.scalars(
         select(Note)
@@ -926,8 +938,11 @@ def list_incident_notes(
     _ctx: AuthContext = Depends(require_staff),
     db: Session = Depends(get_db),
 ) -> PaginatedNotes:
-    if db.get(Incident, id) is None:
+    inc = db.get(Incident, id)
+    if inc is None:
         raise api_error(404, "NOT_FOUND", "Incident not found.", request)
+    if _ctx.user.role == "viewer" and inc.data_mode == "live":
+        raise api_error(403, "FORBIDDEN", "Viewers cannot access live evidence.", request)
     offset = _decode_cursor(cursor, request)
     rows = db.scalars(
         select(Note)
@@ -997,6 +1012,10 @@ def list_incidents(
     _ctx: AuthContext = Depends(require_staff),
     db: Session = Depends(get_db),
 ) -> PaginatedCases:
+    if _ctx.user.role == "viewer":
+        if data_mode == "live":
+            raise api_error(403, "FORBIDDEN", "Viewers cannot access live incidents.")
+        data_mode = "demo"
     offset = _decode_cursor(cursor, request)
     filters = []
     if state is not None:
@@ -1087,6 +1106,8 @@ def get_incident(
     inc = db.get(Incident, id)
     if inc is None:
         raise api_error(404, "NOT_FOUND", "Incident not found.", request)
+    if _ctx.user.role == "viewer" and inc.data_mode == "live":
+        raise api_error(403, "FORBIDDEN", "Viewers cannot access live evidence.", request)
     return CaseOut.model_validate(inc)
 
 
@@ -1217,8 +1238,11 @@ def list_incident_alerts(
     _ctx: AuthContext = Depends(require_staff),
     db: Session = Depends(get_db),
 ) -> PaginatedAlerts:
-    if db.get(Incident, id) is None:
+    inc = db.get(Incident, id)
+    if inc is None:
         raise api_error(404, "NOT_FOUND", "Incident not found.", request)
+    if _ctx.user.role == "viewer" and inc.data_mode == "live":
+        raise api_error(403, "FORBIDDEN", "Viewers cannot access live evidence.", request)
     offset = _decode_cursor(cursor, request)
     rows = db.scalars(
         select(Alert)
@@ -1245,6 +1269,8 @@ def get_incident_report(
     inc = db.get(Incident, id)
     if inc is None:
         raise api_error(404, "NOT_FOUND", "Incident not found.", request)
+    if ctx.user.role == "viewer" and inc.data_mode == "live":
+        raise api_error(403, "FORBIDDEN", "Viewers cannot access live evidence.", request)
 
     linked = db.scalars(
         select(Alert)

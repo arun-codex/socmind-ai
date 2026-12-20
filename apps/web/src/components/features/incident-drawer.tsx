@@ -281,7 +281,7 @@ export function IncidentDrawer({
                       </span>
                       <div className="min-w-0">
                         <div className="text-[0.875rem] font-semibold text-ink truncate">
-                          {a.source_ip} → {a.asset_ref} ({a.rule_ids.join(", ")})
+                          {a.facts.edge_intelligence ? "Local observation" : a.source_ip} → {a.asset_ref} ({a.rule_ids.join(", ")})
                         </div>
                         <div className="text-[0.76rem] text-muted tabular-nums">
                           Risk {a.risk} · {formatUtcDateTime(a.window_start)}

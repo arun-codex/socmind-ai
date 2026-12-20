@@ -108,6 +108,13 @@ export interface ScoreBreakdown {
 }
 
 export interface AlertFacts {
+  edge_intelligence?: boolean;
+  edge_title?: string;
+  edge_asset_name?: string;
+  source_label?: string;
+  edge_evidence?: Record<string, unknown>;
+  edge_observed_at?: string;
+  mitre_reason?: string;
   failure_count?: number;
   success_count?: number;
   total_events?: number;

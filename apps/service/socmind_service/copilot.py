@@ -614,6 +614,22 @@ def _build_deterministic_response(
         return md, structured, evidence_refs, model_ctx, allowed_opaque, allowed_real, None, [], False
 
     # Case 4: Specific Alert Evidence-First Investigation (Section 4.2 canonical layout!)
+    if alert_ctx is not None and (alert_ctx.get("facts") or {}).get("edge_intelligence"):
+        facts=alert_ctx["facts"]
+        title=facts.get("edge_title","Local edge review")
+        points=alert_ctx["risk"]
+        summary=f"{title}: review priority {points}/100."
+        uncertainty="Aggregate local observations do not identify an attacker, establish a compromise, or support an ATT&CK technique."
+        checks=["Check the local interface measurements and independent router evidence.",
+                "Record verified findings; do not treat a neighbor observation as unauthorized access."]
+        structured.update({"executive_summary":summary,"what_happened":"Local edge review candidate.",
+                           "why_score":f"Deterministic rule priority: {points}/100; no model adjustment.",
+                           "what_remains_uncertain":uncertainty,"what_to_check_next":checks,
+                           "evidence_summary":[str(facts.get("edge_evidence",{}))]})
+        evidence_refs.append({"ref_type":"alert","ref_id":alert_ctx["id"],"label":"A1 · Local edge review"})
+        md=f"### Executive Summary\n{summary}\n\n### Evidence\n{facts.get('edge_evidence',{})}\n\n### Uncertainty\n{uncertainty}\n\n### Next checks\n"+"\n".join("- "+c for c in checks)
+        # Keep local network evidence out of external model providers even if enabled.
+        return md,structured,evidence_refs,{},{"A1"},{alert_ctx["id"]},points,list(alert_ctx["rule_ids"]),True
     if alert_ctx is not None:
         rel_events = get_related_events(db, uuid.UUID(alert_ctx["id"]), data_mode, limit=12)
         facts = alert_ctx.get("facts") or {}

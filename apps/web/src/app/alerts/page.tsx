@@ -10,6 +10,7 @@ import {
   ShieldCheck,
   UsersRound,
 } from "lucide-react";
+import { useInfraStream } from "@/components/infra/use-infra-stream";
 import { ApiError, api } from "@/lib/api";
 import type { Alert, AlertState, ImportJob, SeverityLevel, User } from "@/lib/types";
 import { formatUtcDateTime, titleCase } from "@/lib/utils";
@@ -28,7 +29,7 @@ function AlertsContent() {
   const { selectedImportId } = useAuth();
   const { dataMode } = useSocStore();
 
-  const importId = searchParams.get("import_id") ?? selectedImportId ?? "";
+  const importId = dataMode === "live" ? "" : searchParams.get("import_id") ?? selectedImportId ?? "";
   const severity = (searchParams.get("severity") as SeverityLevel | "") || "";
   const state = (searchParams.get("state") as AlertState | "") || "";
   const ruleId = searchParams.get("rule_id") || "";
@@ -105,6 +106,9 @@ function AlertsContent() {
   useEffect(() => {
     void loadAlerts();
   }, [loadAlerts]);
+  useInfraStream((event) => {
+    if (event.type === "edge_intel_alert" && event.data_mode === dataMode) void loadAlerts();
+  }, dataMode === "live");
 
   // Restore scroll position when returning to the same filtered Alerts view
   const scrollKey = `socmind:alerts:scroll:${searchParams.toString()}:${dataMode}`;
@@ -162,6 +166,7 @@ function AlertsContent() {
   };
 
   const getRuleDisplay = (a: Alert) => {
+    if (a.facts.edge_intelligence) return { label: a.facts.edge_title || "Edge review", Icon: KeyRound };
     const r = a.rule_ids;
     if (r.includes("R3") && r.includes("R2")) return { label: "Multi-account login followed by success", Icon: UsersRound };
     if (r.includes("R3")) return { label: "Success after repeated failures", Icon: LockKeyholeOpen };
@@ -334,7 +339,7 @@ function AlertsContent() {
                         <td className="py-3.5 px-3">
                           <SeverityBadge severity={a.severity} />
                         </td>
-                        <td className="py-3.5 px-3 tabular-nums font-medium">{a.source_ip}</td>
+                        <td className="py-3.5 px-3 tabular-nums font-medium">{a.facts.edge_intelligence ? "Local observation" : a.source_ip}</td>
                         <td className="py-3.5 px-3">{titleCase(a.asset_ref)}</td>
                         <td className="py-3.5 px-3 font-medium text-ink">{a.rule_ids.join(" ")}</td>
                         <td className="py-3.5 px-3">
@@ -371,7 +376,7 @@ function AlertsContent() {
                       <div className="min-w-0 flex-1">
                         <div className="font-semibold text-ink text-[0.9rem]">{label}</div>
                         <div className="text-[0.78rem] text-muted tabular-nums">
-                          {a.source_ip} · {a.asset_ref} · {a.rule_ids.join(" ")}
+                          {a.facts.edge_intelligence ? "Local observation" : a.source_ip} · {a.facts.edge_asset_name || a.asset_ref} · {a.rule_ids.join(" ")}
                         </div>
                       </div>
                     </div>

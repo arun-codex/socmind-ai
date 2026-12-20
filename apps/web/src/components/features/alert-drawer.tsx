@@ -103,7 +103,7 @@ export function AlertDrawer({
       setResolveOpen(false);
       setEscalateOpen(false);
       setDispositionText("");
-      setCaseTitle(`Investigate ${alert.asset_ref} activity from ${alert.source_ip}`);
+      setCaseTitle(alert.facts.edge_intelligence ? (alert.facts.edge_title || "Edge review") : `Investigate ${alert.asset_ref} activity from ${alert.source_ip}`);
       void loadDetails(alert);
     }
   }, [alert, loadDetails]);
@@ -259,12 +259,13 @@ export function AlertDrawer({
     }
   };
 
+  const edge = alert.facts.edge_intelligence;
   const breakdown = alert.facts.score_breakdown;
   const ownerName = alert.owner_id ? userMap[alert.owner_id]?.handle || alert.owner_id.slice(0, 8) : "Unassigned";
 
   const footer = !isTerminal ? (
     <>
-      <Button
+      {!edge && <Button
         variant="default"
         onClick={() =>
           openCopilot({
@@ -277,7 +278,7 @@ export function AlertDrawer({
       >
         <Sparkles className="h-4 w-4 text-primary" />
         Explain with AI
-      </Button>
+      </Button>}
       {alert.state === "new" ? (
         <Button variant="primary" onClick={handleClaim} disabled={busy || !isOnline}>
           <ShieldCheck className="h-4 w-4" />
@@ -311,7 +312,7 @@ export function AlertDrawer({
       <Drawer
         open={Boolean(alert)}
         onClose={onClose}
-        title={`Alert · ${alert.source_ip} → ${alert.asset_ref}`}
+        title={`Alert · ${edge ? "Local observation" : alert.source_ip} → ${alert.facts.edge_asset_name || alert.asset_ref}`}
         footer={footer}
       >
         <div className="p-5 space-y-5">
@@ -319,7 +320,7 @@ export function AlertDrawer({
             <div className="flex items-center gap-2">
               <SeverityBadge severity={alert.severity} />
               <span className="inline-flex items-center rounded-[7px] bg-soft border border-border px-2 py-0.5 text-[0.76rem] font-semibold text-secondary">
-                MITRE T1110
+                {edge ? "ATT&CK not established" : "MITRE T1110"}
               </span>
             </div>
             <AlertStateBadge state={alert.state} />
@@ -327,17 +328,17 @@ export function AlertDrawer({
 
           <div>
             <h3 className="text-[1.25rem] font-semibold tracking-[-0.03em] text-ink">
-              {alert.rule_ids.includes("R3")
+              {edge ? alert.facts.edge_title : alert.rule_ids.includes("R3")
                 ? "Success after repeated failures"
                 : alert.rule_ids.includes("R2")
                   ? "Failed logins across multiple accounts"
                   : "Repeated login failures"}
             </h3>
             <p className="text-[0.875rem] text-muted mt-1">
-              {alert.facts.failure_count ?? 0} failed attempts across{" "}
+              {edge ? "Local review candidate; not a confirmed attack. " : <>{alert.facts.failure_count ?? 0} failed attempts across{" "}
               {alert.facts.distinct_failed_accounts ?? 0} account(s) on{" "}
               <span className="font-medium text-ink">{alert.asset_ref}</span>.{" "}
-              {alert.rule_ids.includes("R3") ? "A successful login followed." : ""}
+              {alert.rule_ids.includes("R3") ? "A successful login followed." : ""}</>}
             </p>
           </div>
 
@@ -451,14 +452,14 @@ export function AlertDrawer({
               <div className="space-y-2.5 text-[0.875rem]">
                 <div className="flex justify-between">
                   <span className="text-muted">Source IP</span>
-                  <b className="text-ink tabular-nums">{alert.source_ip}</b>
+                  <b className="text-ink tabular-nums">{edge ? "Not attributed" : alert.source_ip}</b>
                 </div>
                 <div className="flex justify-between">
                   <span className="text-muted">Target asset</span>
-                  <b className="text-ink">{alert.asset_ref}</b>
+                  <b className="text-ink">{alert.facts.edge_asset_name || alert.asset_ref}</b>
                 </div>
                 <div className="flex justify-between">
-                  <span className="text-muted">5-min UTC window</span>
+                  <span className="text-muted">{edge ? "Observed episode opened (UTC)" : "5-min UTC window"}</span>
                   <b className="text-ink tabular-nums">{formatUtcDateTime(alert.window_start)}</b>
                 </div>
                 <div className="flex justify-between items-center">
@@ -536,7 +537,10 @@ export function AlertDrawer({
               {loadingSub ? (
                 <TableSkeleton rows={4} />
               ) : events.length === 0 ? (
-                <p className="text-[0.875rem] text-muted py-4">No linked events found.</p>
+                edge ? <div className="text-[0.875rem] space-y-2">
+                  <p>{alert.facts.mitre_reason}</p>
+                  {Object.entries(alert.facts.edge_evidence || {}).map(([k,v]) => <div key={k} className="flex justify-between gap-3"><span className="text-muted">{k.replaceAll("_"," ")}</span><span>{typeof v === "object" ? Object.entries(v as Record<string, unknown>).map(([n,c]) => n + ": " + String(c)).join(", ") : String(v)}</span></div>)}
+                </div> : <p className="text-[0.875rem] text-muted py-4">No linked events found.</p>
               ) : (
                 <div className="divide-y divide-border">
                   {events.map((ev) => (

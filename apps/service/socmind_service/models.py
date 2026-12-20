@@ -881,3 +881,25 @@ class GitHubWebhookDelivery(Base):
     event_type: Mapped[str] = mapped_column(String(64), nullable=False)
     repo_full_name: Mapped[str | None] = mapped_column(String(180), nullable=True)
     received_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+
+
+class EdgeIntelSource(Base):
+    """Dedicated edge token cannot authenticate other collector or log endpoints."""
+    __tablename__ = "edge_intel_sources"
+    data_mode: Mapped[str] = mapped_column(String(16), nullable=False)
+    id: Mapped[uuid.UUID] = mapped_column(GUID(), primary_key=True, default=uuid.uuid4)
+    asset_id: Mapped[uuid.UUID] = mapped_column(GUID(), ForeignKey("infra_assets.id"), nullable=False)
+    owner_id: Mapped[uuid.UUID] = mapped_column(GUID(), ForeignKey("users.id"), nullable=False)
+    token_hash: Mapped[bytes] = mapped_column(LargeBinary, unique=True, nullable=False)
+    active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    last_seen_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+
+
+class EdgeIntelEpisode(Base):
+    __tablename__ = "edge_intel_episodes"
+    source_id: Mapped[uuid.UUID] = mapped_column(GUID(), ForeignKey("edge_intel_sources.id"), primary_key=True)
+    group_key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    opened_at: Mapped[datetime] = mapped_column(UTCDateTime(), primary_key=True)
+    last_observed_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
+    alert_id: Mapped[uuid.UUID] = mapped_column(GUID(), ForeignKey("alerts.id"), unique=True, nullable=False)

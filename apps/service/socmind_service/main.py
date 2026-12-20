@@ -16,6 +16,7 @@ from socmind_service.routes_gemini import router_gemini
 from socmind_service.routes_infra import router_infra
 from socmind_service.routes_infra_ext import router_infra_ext
 from socmind_service.routes_router import router_intel
+from socmind_service.routes_edge_intel import router_edge
 from socmind_service.routes_phase3 import router_v3
 from socmind_service.security import get_request_id
 from socmind_service.seed import ensure_seed_data
@@ -99,3 +100,5 @@ app.include_router(router_gemini)
 app.include_router(router_infra)
 app.include_router(router_infra_ext)
 app.include_router(router_intel)
+
+app.include_router(router_edge)
