@@ -1,0 +1,16 @@
+[Unit]
+Description=SOCMind authenticated router polling (verified adapter required)
+After=network-online.target
+StartLimitIntervalSec=300
+
+[Service]
+Type=simple
+UMask=0077
+EnvironmentFile=%h/.config/socmind-router/polling.env
+ExecStart=%h/.local/share/socmind-router/venv/bin/python %h/.local/share/socmind-router/router_collector.py
+Restart=on-failure
+RestartSec=60
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target
