@@ -7,7 +7,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import desc, select
 from sqlalchemy.orm import Session
@@ -28,7 +28,14 @@ from socmind_service.routes_infra import (
     _utcnow,
     _validate_timestamp,
 )
-from socmind_service.security import AuthContext, require_staff
+from socmind_service.audit import record_audit
+from socmind_service.security import (
+    AuthContext,
+    get_request_id,
+    require_admin,
+    require_csrf,
+    require_staff,
+)
 
 router_intel = APIRouter(prefix="/api/v1/infra", tags=["router-intelligence"])
 
@@ -82,6 +89,55 @@ class RouterIngestRequest(BaseModel):
     devices: list[RouterDeviceIn] = Field(default_factory=list, max_length=512)
     security_events: list[RouterSecurityEventIn] = Field(default_factory=list, max_length=64)
     source: str = Field(default="router_collector", max_length=64)
+
+
+class RouterModeUpdateRequest(BaseModel):
+    integration_mode: Literal["syslog", "edge", "hybrid"]
+    asset_id: uuid.UUID | None = None
+
+
+def _is_stale(iso_ts: str | None, minutes: int = 5) -> bool:
+    if not iso_ts:
+        return True
+    try:
+        dt = datetime.fromisoformat(str(iso_ts).replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return (_utcnow() - dt) > timedelta(minutes=minutes)
+    except ValueError:
+        return True
+
+
+def _merge_router_info(prev_info: dict[str, Any], body: RouterIngestRequest, dl_kbps: float | None, ul_kbps: float | None, ts: datetime) -> dict[str, Any]:
+    """Source-aware partial merge: Syslog-only pushes NEVER overwrite authenticated router metrics."""
+    merged = dict(prev_info)
+    for field_name in ("model", "firmware", "uptime_seconds", "cpu_percent", "memory_percent", "wan_up", "wan_rx_bytes", "wan_tx_bytes"):
+        val = getattr(body, field_name)
+        if val is not None:
+            merged[field_name] = val
+    if dl_kbps is not None:
+        merged["wan_download_kbps"] = dl_kbps
+    if ul_kbps is not None:
+        merged["wan_upload_kbps"] = ul_kbps
+    if body.radios:
+        radios = dict(merged.get("radios") or {})
+        radios.update(body.radios)
+        merged["radios"] = radios
+    if body.cellular:
+        cell = dict(merged.get("cellular") or {})
+        cell.update(body.cellular)
+        merged["cellular"] = cell
+
+    is_syslog = body.source in ("direct_syslog", "router_syslog")
+    if is_syslog:
+        merged["last_syslog_at"] = ts.isoformat()
+        merged["syslog_event_count"] = int(merged.get("syslog_event_count") or 0) + len(body.security_events)
+    else:
+        merged["last_polling_at"] = ts.isoformat()
+        merged["last_polling_source"] = body.source
+        merged["recorded_at"] = ts.isoformat()
+    merged["source"] = body.source
+    return merged
 
 
 def _select_router_asset(db: Session, data_mode: DataMode, asset_id: uuid.UUID | None = None) -> InfraAsset | None:
@@ -297,51 +353,96 @@ def ingest_router_telemetry(
             existing.metadata_json = em
             updated_devices += 1
 
-    # Store verified router security events as incidents (deduped by event_key)
+    # Store verified router security events as incidents with occurrence tracking & original timestamp
     for ev in body.security_events:
-        _open_or_keep_incident(
-            db,
-            asset_id=asset.id,
-            incident_type=f"router_sec_{ev.event_key[:48]}",
-            severity=ev.severity,
-            title=f"Router security event: {ev.category}",
-            summary=ev.summary,
-            metadata={"source": "router_log", "category": "security", "event_key": ev.event_key},
+        inc_type = f"router_sec_{ev.event_key[:48]}"
+        ev_ts = _validate_timestamp(ev.timestamp)
+        is_routine = ev.category in ("dhcp_server", "ntp", "ddns", "maintenance", "wan_dhcp", "wlan")
+        existing_inc = db.scalar(
+            select(InfraIncident).where(
+                InfraIncident.asset_id == asset.id,
+                InfraIncident.incident_type == inc_type,
+            ).order_by(desc(InfraIncident.opened_at))
         )
+        if existing_inc is not None:
+            im = dict(existing_inc.metadata_json or {})
+            im["occurrences"] = int(im.get("occurrences") or 1) + 1
+            im["last_event_at"] = ev_ts.isoformat()
+            im["ingest_source"] = body.source
+            existing_inc.metadata_json = im
+            existing_inc.summary = ev.summary
+        else:
+            _open_or_keep_incident(
+                db,
+                asset_id=asset.id,
+                incident_type=inc_type,
+                severity=ev.severity,
+                title=f"Router {ev.category} event",
+                summary=ev.summary,
+                metadata={
+                    "source": body.source,
+                    "event_category": ev.category,
+                    "category": "operational" if is_routine else "security",
+                    "event_key": ev.event_key,
+                    "original_timestamp": ev_ts.isoformat(),
+                    "last_event_at": ev_ts.isoformat(),
+                    "occurrences": 1,
+                },
+            )
 
-    meta["router_info"] = {
-        "model": body.model or prev_info.get("model"),
-        "firmware": body.firmware or prev_info.get("firmware"),
-        "uptime_seconds": body.uptime_seconds,
-        "cpu_percent": body.cpu_percent,
-        "memory_percent": body.memory_percent,
-        "wan_up": body.wan_up,
-        "wan_rx_bytes": body.wan_rx_bytes,
-        "wan_tx_bytes": body.wan_tx_bytes,
-        "wan_download_kbps": dl_kbps,
-        "wan_upload_kbps": ul_kbps,
-        "radios": body.radios,
-        "cellular": body.cellular,
-        "source": body.source,
-        "recorded_at": ts.isoformat(),
-    }
+    # Source-aware partial merge so Syslog never erases authenticated router metrics
+    meta["router_info"] = _merge_router_info(prev_info, body, dl_kbps, ul_kbps, ts)
     if body.capabilities:
-        meta["router_capabilities"] = body.capabilities
+        caps = dict(meta.get("router_capabilities") or {})
+        caps.update(body.capabilities)
+        meta["router_capabilities"] = caps
     asset.metadata_json = meta
     asset.last_seen_at = now
-    asset.status = "offline" if body.wan_up is False else "online"
+    if body.wan_up is not None:
+        asset.status = "offline" if body.wan_up is False else "online"
+    elif asset.status == "unknown":
+        asset.status = "online"
     collector.last_heartbeat_at = now
     db.commit()
 
-    sse_broker.publish_infra({"type": "router_ingested", "asset_id": str(asset.id), "at": now.isoformat()})
+    sse_broker.publish_infra({"type": "router_ingested", "asset_id": str(asset.id), "source": body.source, "at": now.isoformat()})
     return {
         "asset_id": str(asset.id),
+        "source": body.source,
         "metrics_written": metrics_written,
         "new_devices": new_devices,
         "updated_devices": updated_devices,
+        "events_received": len(body.security_events),
         "wan_download_kbps": dl_kbps,
         "wan_upload_kbps": ul_kbps,
     }
+
+
+@router_intel.patch("/router/mode", dependencies=[Depends(require_csrf)])
+def update_router_integration_mode(
+    body: RouterModeUpdateRequest,
+    request: Request,
+    admin_ctx: AuthContext = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    asset = _select_router_asset(db, "live", body.asset_id)
+    if asset is None:
+        raise HTTPException(status_code=404, detail={"code": "ASSET_NOT_FOUND", "message": "Router asset not found."})
+    meta = dict(asset.metadata_json or {})
+    meta["integration_mode"] = body.integration_mode
+    asset.metadata_json = meta
+    record_audit(
+        db,
+        actor_id=admin_ctx.user.id,
+        action="infra.router_mode_updated",
+        target_type="infra_asset",
+        target_id=str(asset.id),
+        outcome="ok",
+        request_id=get_request_id(request),
+        change_summary={"integration_mode": body.integration_mode},
+    )
+    db.commit()
+    return {"asset_id": str(asset.id), "integration_mode": body.integration_mode}
 
 
 @router_intel.get("/router/status")
@@ -355,17 +456,31 @@ def get_router_status(
         raise HTTPException(status_code=403, detail={"code": "FORBIDDEN", "message": "Viewers cannot access live router telemetry."})
     asset = _select_router_asset(db, data_mode, asset_id)
     if asset is None:
-        return {"configured": False, "authenticated": False, "data_mode": data_mode, "router_info": None, "status": "unconfigured"}
+        return {
+            "configured": False,
+            "authenticated": False,
+            "integration_mode": "edge",
+            "data_mode": data_mode,
+            "router_info": None,
+            "sources": {"syslog": {"status": "unconfigured"}, "polling": {"status": "unconfigured"}, "local_wifi": {"status": "unconfigured"}},
+            "status": "unconfigured",
+        }
     meta = asset.metadata_json or {}
-    r_info = meta.get("router_info")
+    r_info = dict(meta.get("router_info") or {}) or None
+    wifi_info = meta.get("wifi_info") or {}
     last_seen = asset.last_seen_at.isoformat() if asset.last_seen_at else None
-    stale = True
-    if asset.last_seen_at:
-        dt = asset.last_seen_at if asset.last_seen_at.tzinfo else asset.last_seen_at.replace(tzinfo=timezone.utc)
-        stale = (_utcnow() - dt) > timedelta(minutes=5)
+    last_syslog = (r_info or {}).get("last_syslog_at")
+    last_polling = (r_info or {}).get("last_polling_at")
+    last_wifi = wifi_info.get("updated_at")
+    is_authenticated = bool(last_polling)
+    stale = _is_stale(last_seen, minutes=5)
+    syslog_status = "active" if (last_syslog and not _is_stale(last_syslog, 10)) else ("stale" if last_syslog else "awaiting_events")
+    polling_status = "active" if (last_polling and not _is_stale(last_polling, 5)) else ("stale" if last_polling else "awaiting_auth")
+    wifi_status = "active" if (last_wifi and not _is_stale(last_wifi, 5)) else ("stale" if last_wifi else "unconfigured")
     return {
         "configured": True,
-        "authenticated": bool(r_info),
+        "authenticated": is_authenticated,
+        "integration_mode": meta.get("integration_mode") or "hybrid",
         "data_mode": data_mode,
         "asset_id": str(asset.id),
         "asset_name": asset.name,
@@ -373,7 +488,12 @@ def get_router_status(
         "stale": stale,
         "last_seen_at": last_seen,
         "router_info": r_info,
-        "disclaimer": "Router-wide metrics are populated only from authenticated read-only router collection; unsupported fields remain unavailable.",
+        "sources": {
+            "syslog": {"status": syslog_status, "last_received_at": last_syslog, "events_total": int((r_info or {}).get("syslog_event_count") or 0)},
+            "polling": {"status": polling_status, "last_received_at": last_polling},
+            "local_wifi": {"status": wifi_status, "last_received_at": last_wifi, "ssid": wifi_info.get("ssid"), "interface": wifi_info.get("interface")},
+        },
+        "disclaimer": "Router-wide metrics come only from authenticated polling; Syslog ingestion preserves existing polling metrics.",
     }
 
 
@@ -498,6 +618,11 @@ def get_router_events(
                 "summary": i.summary,
                 "status": i.status,
                 "category": (i.metadata_json or {}).get("category") or "operational",
+                "event_category": (i.metadata_json or {}).get("event_category") or i.incident_type,
+                "source": (i.metadata_json or {}).get("source") or "router",
+                "occurrences": int((i.metadata_json or {}).get("occurrences") or 1),
+                "original_timestamp": (i.metadata_json or {}).get("original_timestamp") or i.opened_at.isoformat(),
+                "last_event_at": (i.metadata_json or {}).get("last_event_at") or i.opened_at.isoformat(),
                 "opened_at": i.opened_at.isoformat(),
                 "resolved_at": i.resolved_at.isoformat() if i.resolved_at else None,
             }

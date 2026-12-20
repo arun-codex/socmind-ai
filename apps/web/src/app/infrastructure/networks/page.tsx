@@ -95,16 +95,37 @@ export default function NetworksPage() {
   const [routerStatus, setRouterStatus] = useState<{
     configured: boolean;
     authenticated: boolean;
+    integration_mode?: "syslog" | "edge" | "hybrid";
+    asset_id?: string;
     status: string;
     stale?: boolean;
     last_seen_at?: string | null;
+    sources?: {
+      syslog?: { status: string; last_received_at?: string | null; events_total?: number };
+      polling?: { status: string; last_received_at?: string | null };
+      local_wifi?: { status: string; last_received_at?: string | null; ssid?: string; interface?: string };
+    };
     router_info: Record<string, unknown> | null;
   } | null>(null);
-  const [routerEvents, setRouterEvents] = useState<Array<{ id: string; severity: string; title: string; summary: string; status: string; category: string; opened_at: string }>>([]);
+  const [routerEvents, setRouterEvents] = useState<Array<{
+    id: string;
+    severity: string;
+    title: string;
+    summary: string;
+    status: string;
+    category: string;
+    event_category?: string;
+    source?: string;
+    occurrences?: number;
+    last_event_at?: string;
+    opened_at: string;
+  }>>([]);
   const [activeTab, setActiveTab] = useState<
     "overview" | "devices" | "traffic" | "radios" | "cellular" | "health" | "events"
   >("overview");
-  const [integrationMode, setIntegrationMode] = useState<"syslog" | "edge" | "hybrid">("edge");
+  const [integrationMode, setIntegrationMode] = useState<"syslog" | "edge" | "hybrid">("hybrid");
+  const [deviceQuery, setDeviceQuery] = useState("");
+  const [eventSeverity, setEventSeverity] = useState("");
   const [devices, setDevices] = useState<NetDevice[]>([]);
   const [metrics, setMetrics] = useState<InfraMetricPoint[]>([]);
   const [showVirtual, setShowVirtual] = useState(false);
@@ -129,6 +150,7 @@ export default function NetworksPage() {
       setDevices(dev.items);
       setMetrics(met.items);
       setRouterStatus(rStat);
+      if (rStat?.integration_mode) setIntegrationMode(rStat.integration_mode);
       setRouterEvents(rEvs?.items || []);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load network telemetry.");
@@ -196,6 +218,50 @@ export default function NetworksPage() {
   const wifi = summary?.wifi_info;
   const maxLat = Math.max(1, ...latencySeries.map((m) => m.metric_value));
   const maxBw = Math.max(1, ...downSeries.map((m) => m.metric_value), ...upSeries.map((m) => m.metric_value));
+  const handleModeChange = async (mode: "syslog" | "edge" | "hybrid") => {
+    setIntegrationMode(mode);
+    if (!isAdmin || dataMode !== "live") return;
+    try {
+      await api.updateRouterMode(mode, routerStatus?.asset_id);
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to save integration mode.");
+    }
+  };
+
+  const exportRouterEventsCsv = () => {
+    const header = "timestamp,severity,category,source,occurrences,title,summary\n";
+    const rows = routerEvents
+      .map(
+        (ev) =>
+          `"${ev.last_event_at || ev.opened_at}","${ev.severity}","${ev.event_category || ev.category}","${ev.source || "router"}",${ev.occurrences ?? 1},"${ev.title.replace(/"/g, '""')}","${ev.summary.replace(/"/g, '""')}"`
+      )
+      .join("\n");
+    const blob = new Blob([header + rows], { type: "text/csv;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "socmind-router-events.csv";
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const filteredDevices = useMemo(() => {
+    const q = deviceQuery.trim().toLowerCase();
+    if (!q) return devices;
+    return devices.filter(
+      (d) =>
+        (d.hostname || "").toLowerCase().includes(q) ||
+        (d.ip_address || "").toLowerCase().includes(q) ||
+        d.mac_address.toLowerCase().includes(q)
+    );
+  }, [deviceQuery, devices]);
+
+  const filteredEvents = useMemo(() => {
+    if (!eventSeverity) return routerEvents;
+    return routerEvents.filter((ev) => ev.severity === eventSeverity);
+  }, [eventSeverity, routerEvents]);
+
   const realWifiDevices = devices.filter((d) => !d.is_virtual);
 
   return (
@@ -282,7 +348,7 @@ export default function NetworksPage() {
             <button
               key={mode}
               type="button"
-              onClick={() => setIntegrationMode(mode)}
+              onClick={() => void handleModeChange(mode)}
               className={`rounded-md px-2.5 py-1 font-medium border transition ${
                 integrationMode === mode
                   ? "bg-primary text-white border-primary"
@@ -298,27 +364,28 @@ export default function NetworksPage() {
             Direct Syslog:{" "}
             <strong
               className={
-                routerStatus?.authenticated && !routerStatus.stale
+                routerStatus?.sources?.syslog?.status === "active"
                   ? "text-emerald-500"
-                  : routerStatus?.authenticated && routerStatus.stale
+                  : routerStatus?.sources?.syslog?.status === "stale"
                   ? "text-amber-500"
                   : "text-ink"
               }
             >
-              {routerStatus?.authenticated
-                ? routerStatus.stale
-                  ? "stale"
-                  : "active"
-                : routerStatus?.configured
-                ? "awaiting events"
-                : "unconfigured"}
+              {routerStatus?.sources?.syslog?.status || "unconfigured"}
+            </strong>
+            {routerStatus?.sources?.syslog?.events_total ? ` (${routerStatus.sources.syslog.events_total})` : ""}
+          </span>
+          <span>
+            Polling:{" "}
+            <strong className={routerStatus?.sources?.polling?.status === "active" ? "text-emerald-500" : "text-ink"}>
+              {routerStatus?.sources?.polling?.status || "awaiting_auth"}
             </strong>
           </span>
           <span>
-            Edge Collector: <strong className="text-emerald-500">active ({wifi?.interface || "wlan0"})</strong>
-          </span>
-          <span>
-            Dedup: <strong className="text-ink">1-min SHA-256</strong>
+            Local Wi-Fi:{" "}
+            <strong className={routerStatus?.sources?.local_wifi?.status === "active" ? "text-emerald-500" : "text-ink"}>
+              {routerStatus?.sources?.local_wifi?.status || "unconfigured"}
+            </strong>
           </span>
         </div>
       </Card>
@@ -335,37 +402,68 @@ export default function NetworksPage() {
         </div>
       )}
 
-      {activeTab === "cellular" && (
-        <Card className="p-5 text-xs space-y-2">
-          <div className="font-semibold text-sm text-ink">Cellular / 5G Radio Metrics</div>
-          {routerStatus?.authenticated && routerStatus.router_info?.cellular ? (
-            <pre className="rounded-lg border border-border bg-elevated p-3 font-mono text-[11px] overflow-auto">
-              {JSON.stringify(routerStatus.router_info.cellular, null, 2)}
-            </pre>
-          ) : (
-            <p className="text-muted">
-              Unavailable — RSRP, RSRQ, RSSI, SINR, network type, and band require authenticated read-only router access. No values are fabricated.
-            </p>
-          )}
-        </Card>
-      )}
+      {activeTab === "cellular" && (() => {
+        const cell = (routerStatus?.router_info?.cellular as Record<string, unknown> | undefined) || undefined;
+        const fields: Array<[string, unknown, string]> = [
+          ["Technology", cell?.network_type, ""],
+          ["Band", cell?.band, ""],
+          ["RSRP", cell?.rsrp_dbm, " dBm"],
+          ["RSRQ", cell?.rsrq_db, " dB"],
+          ["RSSI", cell?.rssi_dbm, " dBm"],
+          ["SINR", cell?.sinr_db, " dB"],
+        ];
+        return (
+          <Card className="p-5 text-xs space-y-3">
+            <div className="font-semibold text-sm text-ink">Cellular / 5G Signal Quality</div>
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+              {fields.map(([label, val, unit]) => (
+                <div key={label} className="rounded-lg border border-border p-3">
+                  <div className="text-[10px] text-muted">{label}</div>
+                  <div className="mt-1 text-sm font-semibold tabular-nums text-ink">
+                    {val != null && val !== "" ? `${String(val)}${unit}` : "Unavailable"}
+                  </div>
+                </div>
+              ))}
+            </div>
+            {!cell && (
+              <p className="text-muted">
+                No authenticated cellular/5G telemetry received yet. No values are fabricated.
+              </p>
+            )}
+          </Card>
+        );
+      })()}
 
-      {activeTab === "radios" && (
-        <Card className="p-5 text-xs space-y-2">
-          <div className="font-semibold text-sm text-ink">Router 2.4 GHz / 5 GHz Radio Status</div>
-          {routerStatus?.authenticated && routerStatus.router_info?.radios ? (
-            <pre className="rounded-lg border border-border bg-elevated p-3 font-mono text-[11px] overflow-auto">
-              {JSON.stringify(routerStatus.router_info.radios, null, 2)}
-            </pre>
-          ) : (
-            <p className="text-muted">
-              Local laptop <code className="font-mono">wlan0</code> link is active on{" "}
-              <strong>{wifi?.freq_mhz ? `${(wifi.freq_mhz / 1000).toFixed(2)} GHz` : "N/A"}</strong> at{" "}
-              <strong>{wifi?.signal_dbm != null ? `${wifi.signal_dbm} dBm` : "N/A"}</strong>. Full router-side 2.4 GHz / 5 GHz radio telemetry requires authenticated router collection.
-            </p>
-          )}
-        </Card>
-      )}
+      {activeTab === "radios" && (() => {
+        const radios = (routerStatus?.router_info?.radios as Record<string, Record<string, unknown>> | undefined) || undefined;
+        const r2g = radios?.["2g"];
+        const r5g = radios?.["5g"];
+        return (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+            {(
+              [
+                ["2.4 GHz Radio", r2g],
+                ["5 GHz Radio", r5g],
+              ] as const
+            ).map(([title, r]) => (
+              <Card key={String(title)} className="p-4 space-y-2">
+                <div className="font-semibold text-sm text-ink">{title}</div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div className="rounded border border-border p-2"><div className="text-[10px] text-muted">Status</div><div className="font-medium mt-0.5">{r?.enabled === true ? "Enabled" : r?.enabled === false ? "Disabled" : "Unavailable"}</div></div>
+                  <div className="rounded border border-border p-2"><div className="text-[10px] text-muted">Channel</div><div className="font-medium mt-0.5">{r?.channel != null ? String(r.channel) : "Unavailable"}</div></div>
+                  <div className="rounded border border-border p-2"><div className="text-[10px] text-muted">SSID</div><div className="font-medium mt-0.5">{r?.ssid != null ? String(r.ssid) : "Unavailable"}</div></div>
+                  <div className="rounded border border-border p-2"><div className="text-[10px] text-muted">Clients</div><div className="font-medium mt-0.5">{r?.clients != null ? String(r.clients) : "Unavailable"}</div></div>
+                </div>
+              </Card>
+            ))}
+            <div className="md:col-span-2 text-[11px] text-muted">
+              Workstation <code className="font-mono">wlan0</code> link (separate from router-wide radios):{" "}
+              <strong>{wifi?.freq_mhz ? `${(wifi.freq_mhz / 1000).toFixed(2)} GHz` : "N/A"}</strong> ·{" "}
+              <strong>{wifi?.signal_dbm != null ? `${wifi.signal_dbm} dBm` : "N/A"}</strong>
+            </div>
+          </div>
+        );
+      })()}
 
       {activeTab === "health" && (
         <Card className="p-5 text-xs space-y-2">
@@ -386,18 +484,42 @@ export default function NetworksPage() {
       )}
 
       {activeTab === "events" && (
-        <Card className="p-4 text-xs space-y-2">
-          <div className="font-semibold text-sm text-ink">Router &amp; Network Events ({routerEvents.length})</div>
-          {routerEvents.length === 0 ? (
-            <p className="text-muted py-3">No router or network incidents recorded yet.</p>
+        <Card className="p-4 text-xs space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="font-semibold text-sm text-ink">Router &amp; Network Events ({filteredEvents.length})</div>
+            <div className="flex items-center gap-2">
+              <select
+                aria-label="Filter router event severity"
+                value={eventSeverity}
+                onChange={(e) => setEventSeverity(e.target.value)}
+                className="rounded border border-border bg-surface px-2 py-1 text-xs"
+              >
+                <option value="">All severities</option>
+                <option value="critical">Critical</option>
+                <option value="high">High</option>
+                <option value="medium">Medium</option>
+                <option value="low">Low</option>
+              </select>
+              <Button variant="default" size="sm" onClick={exportRouterEventsCsv} disabled={filteredEvents.length === 0}>
+                Export CSV
+              </Button>
+            </div>
+          </div>
+          {filteredEvents.length === 0 ? (
+            <p className="text-muted py-3">No router or network events match the current filter.</p>
           ) : (
             <div className="divide-y divide-border/60">
-              {routerEvents.map((ev) => (
+              {filteredEvents.map((ev) => (
                 <div key={ev.id} className="py-2 flex items-center justify-between gap-2">
-                  <div>
+                  <div className="min-w-0">
                     <span className="font-medium text-ink">{ev.title}</span>
-                    <span className="ml-2 rounded bg-slate-500/15 px-1.5 py-0.5 text-[10px] text-muted">{ev.category}</span>
-                    <div className="text-[11px] text-muted">{ev.summary}</div>
+                    <span className="ml-2 rounded bg-slate-500/15 px-1.5 py-0.5 text-[10px] text-muted">{ev.event_category || ev.category}</span>
+                    {(ev.occurrences ?? 1) > 1 && (
+                      <span className="ml-1.5 rounded bg-primary/15 px-1.5 py-0.5 text-[10px] font-semibold text-primary">
+                        ×{ev.occurrences}
+                      </span>
+                    )}
+                    <div className="text-[11px] text-muted truncate">{ev.summary}</div>
                   </div>
                   <span className="text-[10px] text-muted shrink-0 uppercase">{ev.severity} · {ev.status}</span>
                 </div>
@@ -599,9 +721,19 @@ export default function NetworksPage() {
         />
       ) : (
         <Card className="overflow-x-auto">
-          <CardHeader className="py-2.5 px-4 border-b border-border flex flex-row items-center justify-between">
-            <CardTitle className="text-sm">Observed Devices ({devices.length})</CardTitle>
-            <span className="text-[11px] text-muted">IPv4 &amp; IPv6 deduplicated per MAC</span>
+          <CardHeader className="py-2.5 px-4 border-b border-border flex flex-wrap items-center justify-between gap-2">
+            <CardTitle className="text-sm">Observed Devices ({filteredDevices.length})</CardTitle>
+            <div className="flex items-center gap-2">
+              <input
+                type="text"
+                aria-label="Search network devices"
+                placeholder="Search IP, MAC, or label..."
+                value={deviceQuery}
+                onChange={(e) => setDeviceQuery(e.target.value)}
+                className="rounded border border-border bg-surface px-2.5 py-1 text-xs w-48"
+              />
+              <span className="text-[11px] text-muted hidden sm:inline">IPv4 &amp; IPv6 deduplicated per MAC</span>
+            </div>
           </CardHeader>
           <table className="w-full text-xs">
             <thead>
@@ -617,7 +749,7 @@ export default function NetworksPage() {
               </tr>
             </thead>
             <tbody>
-              {devices.map((d) => (
+              {filteredDevices.map((d) => (
                 <tr key={d.id} className="border-b border-border/60 last:border-0">
                   <td className="px-4 py-2.5 font-medium text-ink">
                     {editingId === d.id ? (

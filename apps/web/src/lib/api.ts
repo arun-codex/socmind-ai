@@ -731,12 +731,18 @@ export const api = {
     request<{
       configured: boolean;
       authenticated: boolean;
+      integration_mode?: "syslog" | "edge" | "hybrid";
       data_mode: DataMode;
       asset_id?: string;
       asset_name?: string;
       status: string;
       stale?: boolean;
       last_seen_at?: string | null;
+      sources?: {
+        syslog?: { status: string; last_received_at?: string | null; events_total?: number };
+        polling?: { status: string; last_received_at?: string | null };
+        local_wifi?: { status: string; last_received_at?: string | null; ssid?: string; interface?: string };
+      };
       router_info: {
         model?: string | null;
         firmware?: string | null;
@@ -746,13 +752,21 @@ export const api = {
         wan_up?: boolean | null;
         wan_download_kbps?: number | null;
         wan_upload_kbps?: number | null;
-        radios?: Record<string, unknown>;
+        last_syslog_at?: string | null;
+        last_polling_at?: string | null;
+        syslog_event_count?: number;
+        radios?: Record<string, Record<string, unknown>>;
         cellular?: Record<string, unknown>;
         source?: string;
         recorded_at?: string;
       } | null;
       disclaimer?: string;
     }>(`/infra/router/status?data_mode=${data_mode}`),
+  updateRouterMode: (integration_mode: "syslog" | "edge" | "hybrid", asset_id?: string) =>
+    request<{ asset_id: string; integration_mode: string }>("/infra/router/mode", {
+      method: "PATCH",
+      body: JSON.stringify({ integration_mode, asset_id }),
+    }),
   getRouterCapabilities: (data_mode: DataMode = "live") =>
     request<{ data_mode: DataMode; capabilities: Record<string, boolean>; source: string | null }>(
       `/infra/router/capabilities?data_mode=${data_mode}`
@@ -767,6 +781,11 @@ export const api = {
         summary: string;
         status: string;
         category: string;
+        event_category?: string;
+        source?: string;
+        occurrences?: number;
+        original_timestamp?: string;
+        last_event_at?: string;
         opened_at: string;
         resolved_at: string | null;
       }>;
