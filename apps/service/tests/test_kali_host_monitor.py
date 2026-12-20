@@ -9,7 +9,7 @@ import pytest
 from test_edge_siem_59 import lab
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[3]/"collector"))
-from kali_host_monitor import normalize, open_queue, enqueue, flush, EVENTS, METRICS
+from kali_host_monitor import normalize, open_queue, enqueue, flush, validate_origin, EVENTS, METRICS
 
 def row(ident, msg, priority=6, pid="1"):
     return {"SYSLOG_IDENTIFIER": ident, "MESSAGE": msg, "PRIORITY":str(priority),
@@ -66,3 +66,18 @@ def test_host_health_and_logs_scoped(lab):
     assert c.post(EVENTS,headers=h,json={"asset_id":a,"events":[ev]}).json()["duplicates"]==1
     r=c.get("/api/v1/infra/endpoints/events",params={"asset_id":a,"data_mode":"live"})
     assert r.status_code==200 and r.json()["items"][0]["summary"]==ev["summary"]
+
+
+def test_origin_allowlist():
+    assert validate_origin("http://127.0.0.1:18159") == "http://127.0.0.1:18159"
+    assert validate_origin("https://52.184.97.227.sslip.io", allow_remote=True, allowed_origin="https://52.184.97.227.sslip.io") == "https://52.184.97.227.sslip.io"
+    with pytest.raises(ValueError):
+        validate_origin("https://52.184.97.227.sslip.io")
+    with pytest.raises(ValueError):
+        validate_origin("https://52.184.97.227.sslip.io", allow_remote=True)
+    with pytest.raises(ValueError):
+        validate_origin("https://evil.example", allow_remote=True, allowed_origin="https://52.184.97.227.sslip.io")
+    with pytest.raises(ValueError):
+        validate_origin("http://52.184.97.227.sslip.io", allow_remote=True, allowed_origin="http://52.184.97.227.sslip.io")
+    with pytest.raises(ValueError):
+        validate_origin("https://user@52.184.97.227.sslip.io", allow_remote=True, allowed_origin="https://user@52.184.97.227.sslip.io")

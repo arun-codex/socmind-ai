@@ -15,14 +15,17 @@ from urllib.parse import urlsplit
 import httpx
 
 
-def endpoint(origin, *, local_test=False, allow_remote=False):
-    u=urlsplit(origin)
+def endpoint(origin, *, local_test=False, allow_remote=False, allowed_origin=None):
+    clean=origin.rstrip("/")
+    u=urlsplit(clean)
     if not u.hostname or u.username or u.password or u.query or u.fragment or u.path not in ("","/"):
         raise ValueError("API origin required")
+    if allowed_origin is not None and clean != allowed_origin.rstrip("/"):
+        raise ValueError("Origin does not match explicit --allowed-origin")
     if local_test and u.hostname in ("127.0.0.1","::1") and u.scheme=="http":
-        return origin.rstrip("/")+"/api/v1/edge-intelligence/ingest"
+        return clean+"/api/v1/edge-intelligence/ingest"
     if allow_remote and u.scheme=="https":
-        return origin.rstrip("/")+"/api/v1/edge-intelligence/ingest"
+        return clean+"/api/v1/edge-intelligence/ingest"
     raise ValueError("Remote HTTPS requires explicit approval; HTTP allowed only on loopback for testing")
 
 
@@ -78,10 +81,11 @@ def main():
     p.add_argument("--interface",default="wlan0")
     p.add_argument("--local-test",action="store_true")
     p.add_argument("--allow-remote",action="store_true")
+    p.add_argument("--allowed-origin",default=None)
     p.add_argument("--send",action="store_true")
     p.add_argument("--follow",action="store_true")
     a=p.parse_args()
-    url=endpoint(a.origin,local_test=a.local_test,allow_remote=a.allow_remote)
+    url=endpoint(a.origin,local_test=a.local_test,allow_remote=a.allow_remote,allowed_origin=a.allowed_origin)
     token=read_token(a.token_file)
     delay=60
     with httpx.Client(verify=True,trust_env=False,follow_redirects=False) as client:

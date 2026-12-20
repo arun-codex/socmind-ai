@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import sqlite3
 import subprocess
 import time
@@ -69,12 +70,32 @@ def normalize(asset, entry):
                 recorded_at=datetime.fromtimestamp(stamp, timezone.utc).isoformat(),
                 idempotency_key=hashlib.sha256((asset+"|"+cursor).encode()).hexdigest())
 
+def validate_origin(origin, *, local_test=False, allow_remote=False, allowed_origin=None):
+    clean = origin.rstrip("/")
+    u = urlsplit(clean)
+    if not u.hostname or u.username or u.password or u.query or u.fragment or u.path not in ("", "/"):
+        raise ValueError("Invalid API origin URL")
+    if allowed_origin is not None:
+        if clean != allowed_origin.rstrip("/"):
+            raise ValueError("Origin does not match explicit --allowed-origin")
+    if u.scheme == "http":
+        if (u.hostname in ("127.0.0.1", "::1")) and (local_test or (u.hostname == "127.0.0.1" and u.port == 18159)):
+            return clean
+        raise ValueError("HTTP origin is allowed only on isolated loopback")
+    if u.scheme == "https" and allow_remote:
+        if not allowed_origin:
+            raise ValueError("Remote HTTPS origin requires explicit --allowed-origin allowlist")
+        return clean
+    raise ValueError("Remote HTTPS requires --allow-remote and explicit --allowed-origin")
+
+
 def journal(asset, since):
     # Separate bounded queries, so systemd chatter cannot crowd out sudo/SSH.
     entries = []
     capped = False
+    jctl = shutil.which("journalctl") or "/usr/bin/journalctl"
     for ident in ("sshd","sudo","kernel","systemd"):
-        args = ["journalctl", "--no-pager", "-o", "json", "--since", "@"+str(int(since)), "-n", "500", "SYSLOG_IDENTIFIER="+ident]
+        args = [jctl, "--no-pager", "-o", "json", "--since", "@"+str(int(since)), "-n", "500", "SYSLOG_IDENTIFIER="+ident]
         result = subprocess.run(args, capture_output=True, text=True, timeout=20)
         if result.returncode:
             raise RuntimeError("journal unavailable")
@@ -174,10 +195,15 @@ def main():
     p.add_argument("--token-file",required=True,type=Path)
     p.add_argument("--state",required=True,type=Path)
     p.add_argument("--once",action="store_true")
+    p.add_argument("--local-test",action="store_true")
+    p.add_argument("--allow-remote",action="store_true")
+    p.add_argument("--allowed-origin",default=None)
     a=p.parse_args()
-    u=urlsplit(a.origin)
-    if not (u.scheme=="http" and u.hostname=="127.0.0.1" and u.port==18159 and not (u.username or u.password or u.query or u.fragment or u.path not in ("","/"))):
-        raise SystemExit("Only isolated local API is allowed")
+    try:
+        origin=validate_origin(a.origin,local_test=a.local_test,allow_remote=a.allow_remote,allowed_origin=a.allowed_origin)
+    except ValueError as exc:
+        raise SystemExit(str(exc))
+    u=urlsplit(origin)
     if a.token_file.is_symlink() or not a.token_file.is_file() or a.token_file.stat().st_mode & 0o077:
         raise SystemExit("Private scoped collector token required")
     token=a.token_file.read_text().strip()
@@ -185,9 +211,16 @@ def main():
         raise SystemExit("Invalid collector token format")
     os.umask(0o077)
     a.state.mkdir(parents=True,exist_ok=True,mode=0o700)
-    with open_queue(a.state/"queue.sqlite3") as db, httpx.Client(base_url=a.origin,trust_env=False,verify=True,follow_redirects=False) as client:
-        if client.get("/api/v1/health",timeout=10).json().get("api_instance")!="socmind-59-isolated":
-            raise SystemExit("Not isolated lab")
+    with open_queue(a.state/"queue.sqlite3") as db, httpx.Client(base_url=origin,trust_env=False,verify=True,follow_redirects=False) as client:
+        health_resp = client.get("/api/v1/health",timeout=10)
+        if health_resp.status_code != 200:
+            raise SystemExit(f"Health check failed: HTTP {health_resp.status_code}")
+        health = health_resp.json()
+        if u.scheme == "http":
+            if health.get("api_instance")!="socmind-59-isolated":
+                raise SystemExit("Not isolated lab")
+        elif not health.get("db_ready", False):
+            raise SystemExit("Remote API database is not ready")
         while True:
             cycle(db,client,token,str(a.asset_id))
             if a.once:

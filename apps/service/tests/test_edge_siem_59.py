@@ -99,6 +99,8 @@ def test_ingest_end_to_end(lab):
 def test_client_guard_and_payload():
     with pytest.raises(ValueError): endpoint("http://example.com",local_test=True)
     with pytest.raises(ValueError): endpoint("https://example.com")
+    with pytest.raises(ValueError): endpoint("https://evil.example",allow_remote=True,allowed_origin="https://52.184.97.227.sslip.io")
+    assert endpoint("https://52.184.97.227.sslip.io",allow_remote=True,allowed_origin="https://52.184.97.227.sslip.io").endswith("/ingest")
     assert endpoint("http://127.0.0.1:18159",local_test=True).endswith("/ingest")
     now=datetime.now(timezone.utc).timestamp()
     report={"scope":"local_interface_only","sample_status":"fresh","last_sample_at":now,"findings":[
