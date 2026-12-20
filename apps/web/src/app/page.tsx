@@ -5,27 +5,40 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   Activity,
+  Box,
   ChevronRight,
+  Download,
   FolderKanban,
+  GitBranch,
+  Globe2,
   KeyRound,
+  Laptop,
   LockKeyholeOpen,
+  Maximize2,
   Play,
+  Radio,
+  RefreshCw,
+  Server,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
   TriangleAlert,
   Upload,
   UsersRound,
+  Wifi,
 } from "lucide-react";
 import { ApiError, api } from "@/lib/api";
-import type { Alert, ImportJob, Incident, OverviewMetrics, SeverityLevel, User } from "@/lib/types";
+import type { Alert, ImportJob, Incident, InfraOverview, OverviewMetrics, SeverityLevel, ThreatMapData, User } from "@/lib/types";
 import { formatUtcTime, titleCase } from "@/lib/utils";
 import { useAuth } from "@/components/auth-provider";
+import { useTheme } from "@/components/theme-provider";
 import { useSocStore } from "@/store/use-soc-store";
+import { useInfraStream } from "@/components/infra/use-infra-stream";
 import { ActivityChart } from "@/components/charts/activity-chart";
 import { SeverityDonut } from "@/components/charts/severity-donut";
 import { AlertDrawer } from "@/components/features/alert-drawer";
 import { ImportDialog } from "@/components/features/import-dialog";
+import { WorldThreatMap } from "@/components/features/world-threat-map";
 import { AnimatedCounter } from "@/components/ui/animated-counter";
 import { AlertStateBadge, RiskGauge, SeverityBadge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -36,6 +49,7 @@ import { Skeleton, TableSkeleton } from "@/components/ui/skeleton";
 export default function OverviewPage() {
   const router = useRouter();
   const { selectedImportId, setSelectedImportId, isOnline } = useAuth();
+  const { resolved } = useTheme();
   const { dataMode, openCopilot } = useSocStore();
 
   const [imports, setImports] = useState<ImportJob[]>([]);
@@ -43,6 +57,8 @@ export default function OverviewPage() {
   const [alerts, setAlerts] = useState<Alert[]>([]);
   const [incidents, setIncidents] = useState<Incident[]>([]);
   const [users, setUsers] = useState<User[]>([]);
+  const [threatMap, setThreatMap] = useState<ThreatMapData | null>(null);
+  const [infraOverview, setInfraOverview] = useState<InfraOverview | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -64,12 +80,14 @@ export default function OverviewPage() {
     setError(null);
     try {
       const scopeImport = dataMode === "demo" ? selectedImportId || undefined : undefined;
-      const [impRes, ovRes, alRes, incRes, usrRes] = await Promise.all([
+      const [impRes, ovRes, alRes, incRes, usrRes, tmRes, infRes] = await Promise.all([
         api.listImports(50),
         api.getOverview({ import_id: scopeImport, data_mode: dataMode }),
         api.listAlerts({ import_id: scopeImport, data_mode: dataMode, limit: 25 }),
         api.listIncidents({ data_mode: dataMode, limit: 50 }),
         api.listUsers(false, 100),
+        api.getThreatMap({ data_mode: dataMode }).catch(() => null),
+        api.getInfraOverview(dataMode).catch(() => null),
       ]);
       if (reqId !== reqIdRef.current) return; // ignore stale response from prior mode/filter
       setImports(impRes.items);
@@ -77,6 +95,8 @@ export default function OverviewPage() {
       setAlerts(alRes.items);
       setIncidents(incRes.items);
       setUsers(usrRes.items);
+      setThreatMap(tmRes);
+      setInfraOverview(infRes);
       setLastRefreshedAt(new Date());
     } catch (err) {
       if (reqId !== reqIdRef.current) return;
@@ -89,6 +109,27 @@ export default function OverviewPage() {
   useEffect(() => {
     void loadDashboard();
   }, [loadDashboard]);
+
+  const infraStream = useInfraStream(() => {
+    void loadDashboard();
+  });
+
+  const exportDashboardCsv = () => {
+    const header = "alert_id,window_start,source_ip,asset_ref,severity,risk,state,rules\n";
+    const rows = alerts
+      .map(
+        (a) =>
+          `"${a.id}","${a.window_start}","${a.source_ip}","${a.asset_ref}","${a.severity}",${a.risk},"${a.state}","${a.rule_ids.join(" ")}"`
+      )
+      .join("\n");
+    const blob = new Blob([header + rows], { type: "text/csv;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `socmind-${dataMode}-overview.csv`;
+    link.click();
+    URL.revokeObjectURL(url);
+  };
 
   const totalEvents = metrics ? metrics.timeline.reduce((sum, b) => sum + b.total, 0) : 0;
   const openAlerts = alerts.filter((a) => ["new", "investigating", "escalated"].includes(a.state));
@@ -182,6 +223,100 @@ export default function OverviewPage() {
           {error}
         </Card>
       )}
+
+      {/* Modern Command Status & Actions Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-surface px-3.5 py-2 text-xs">
+        <div className="flex flex-wrap items-center gap-3 text-muted">
+          <span className="inline-flex items-center gap-1.5">
+            <Radio className={`h-3.5 w-3.5 ${infraStream.status === "connected" ? "text-emerald-500" : "text-amber-500"}`} />
+            Stream: <strong className={infraStream.status === "connected" ? "text-emerald-500" : "text-amber-500"}>{infraStream.status}</strong>
+          </span>
+          {lastRefreshedAt && <span>Synced {lastRefreshedAt.toLocaleTimeString()}</span>}
+          <span>Assets: <strong className="text-ink">{infraOverview?.total_assets ?? 0}</strong></span>
+          <span>Collectors: <strong className="text-ink">{infraOverview?.collectors_healthy ?? 0}/{infraOverview?.collectors_total ?? 0}</strong></span>
+          <span className="hidden sm:inline">Gemini telemetry: <strong className="text-ink">disabled</strong></span>
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Button variant="ghost" size="sm" onClick={() => void loadDashboard()} disabled={loading}>
+            <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
+            Refresh
+          </Button>
+          <Button variant="ghost" size="sm" onClick={exportDashboardCsv} disabled={alerts.length === 0}>
+            <Download className="h-3.5 w-3.5" />
+            Export CSV
+          </Button>
+          <Link href="/threat-map">
+            <Button variant="default" size="sm">
+              <Globe2 className="h-3.5 w-3.5" />
+              Full Threat Map
+            </Button>
+          </Link>
+        </div>
+      </div>
+
+      {/* Embedded Global Threat Map + Infrastructure Health (always visible even when empty) */}
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
+        <Card className="xl:col-span-8 overflow-hidden">
+          <CardHeader className="flex flex-row items-center justify-between py-2.5 px-4 border-b border-border">
+            <div className="flex items-center gap-2">
+              <Globe2 className="h-4 w-4 text-primary" />
+              <CardTitle className="text-sm">Global Threat Map</CardTitle>
+              <span className="text-[11px] text-muted">
+                ({dataMode === "demo" ? "Synthetic Geo" : "Approximate GeoIP · no fake attacks"})
+              </span>
+            </div>
+            <Link href="/threat-map" className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline">
+              Expand <Maximize2 className="h-3 w-3" />
+            </Link>
+          </CardHeader>
+          <WorldThreatMap
+            data={threatMap}
+            visibleMarkers={threatMap?.markers || []}
+            visibleArcs={threatMap?.arcs || []}
+            theme={resolved}
+            visualMode="soc"
+            heightClass="h-[290px]"
+            compact
+            loading={loading}
+            onSelectThreat={() => router.push("/threat-map")}
+          />
+        </Card>
+
+        <Card className="xl:col-span-4 flex flex-col justify-between">
+          <CardHeader className="flex flex-row items-center justify-between py-2.5 px-4 border-b border-border">
+            <CardTitle className="text-sm">Infrastructure Health</CardTitle>
+            <Link href="/infrastructure/command-center" className="text-xs font-medium text-primary hover:underline">
+              Command Center →
+            </Link>
+          </CardHeader>
+          <div className="grid grid-cols-2 gap-2 p-3 text-xs">
+            {[
+              { label: "Websites", count: infraOverview?.by_type?.website ?? 0, href: "/infrastructure/websites", Icon: Globe2 },
+              { label: "Cloud Servers", count: infraOverview?.by_type?.vm ?? 0, href: "/infrastructure/servers", Icon: Server },
+              { label: "Docker Hosts", count: infraOverview?.by_type?.docker_host ?? 0, href: "/infrastructure/docker", Icon: Box },
+              { label: "Wi-Fi & Net", count: infraOverview?.by_type?.router ?? 0, href: "/infrastructure/networks", Icon: Wifi },
+              { label: "Endpoints", count: infraOverview?.by_type?.endpoint ?? 0, href: "/infrastructure/endpoints", Icon: Laptop },
+              { label: "GitHub Repos", count: infraOverview?.by_type?.github_repo ?? 0, href: "/infrastructure/github", Icon: GitBranch },
+            ].map(({ label, count, href, Icon }) => (
+              <Link
+                key={label}
+                href={href}
+                className="flex items-center justify-between rounded-lg border border-border px-2.5 py-2 hover:border-primary/50 transition-colors"
+              >
+                <span className="flex items-center gap-1.5 text-ink font-medium truncate">
+                  <Icon className="h-3.5 w-3.5 text-primary shrink-0" />
+                  <span className="truncate">{label}</span>
+                </span>
+                <span className="tabular-nums text-muted ml-1">{count}</span>
+              </Link>
+            ))}
+          </div>
+          <div className="border-t border-border px-3 py-2 flex items-center justify-between text-[11px] text-muted">
+            <span>Online assets: <strong className="text-ink">{infraOverview?.by_status?.online ?? 0}</strong></span>
+            <span>Open infra incidents: <strong className="text-ink">{infraOverview?.open_incidents ?? 0}</strong></span>
+          </div>
+        </Card>
+      </div>
 
       {!loading && totalEvents === 0 && alerts.length === 0 ? (
         <Card className="p-6">

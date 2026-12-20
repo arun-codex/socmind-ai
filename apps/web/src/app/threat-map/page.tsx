@@ -1,17 +1,13 @@
-﻿"use client";
+"use client";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import * as maplibregl from "maplibre-gl";
-import type { MapLayerMouseEvent, StyleSpecification } from "maplibre-gl";
-import "maplibre-gl/dist/maplibre-gl.css";
 import {
   Activity,
   AlertOctagon,
   AlertTriangle,
   Compass,
   Flame,
-  Globe2,
   Info,
   Layers,
   MapPin,
@@ -33,17 +29,10 @@ import { formatUtcTime, titleCase } from "@/lib/utils";
 import { useSocStore } from "@/store/use-soc-store";
 import { useTheme } from "@/components/theme-provider";
 import { useInfraStream } from "@/components/infra/use-infra-stream";
+import { WorldThreatMap } from "@/components/features/world-threat-map";
 import { AnimatedCounter } from "@/components/ui/animated-counter";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-
-const SEVERITY_COLORS: Record<SeverityLevel, string> = {
-  critical: "#F43F5E",
-  high: "#F97316",
-  medium: "#F59E0B",
-  low: "#3B82F6",
-  informational: "#64748B",
-};
 
 const CATEGORY_LABELS: Record<string, string> = {
   ssh_brute_force: "SSH Brute Force",
@@ -75,46 +64,8 @@ function SeverityIcon({ severity }: { severity: SeverityLevel }) {
   return <Info className="h-3.5 w-3.5 text-slate-500" />;
 }
 
-function buildMapStyle(theme: "light" | "dark", visualMode: "standard" | "soc"): StyleSpecification {
-  const isDark = theme === "dark";
-  const ocean = isDark ? (visualMode === "soc" ? "#060A13" : "#090E18") : visualMode === "soc" ? "#EDF2F7" : "#F5F7FA";
-  const land = isDark ? (visualMode === "soc" ? "#0F172A" : "#111827") : "#FFFFFF";
-  const border = isDark ? (visualMode === "soc" ? "#1E293B" : "#263244") : "#CBD5E1";
-
-  return {
-    version: 8,
-    sources: {
-      world: {
-        type: "geojson",
-        data: "/geo/world.json",
-      },
-    },
-    layers: [
-      {
-        id: "background",
-        type: "background",
-        paint: { "background-color": ocean },
-      },
-      {
-        id: "countries-fill",
-        type: "fill",
-        source: "world",
-        paint: {
-          "fill-color": land,
-          "fill-opacity": 1,
-        },
-      },
-      {
-        id: "countries-line",
-        type: "line",
-        source: "world",
-        paint: {
-          "line-color": border,
-          "line-width": visualMode === "soc" ? 1 : 0.75,
-        },
-      },
-    ],
-  };
+function buildEmpty(): null {
+  return null;
 }
 
 export default function ThreatMapPage() {
@@ -142,16 +93,10 @@ export default function ThreatMapPage() {
   const [playingBack, setPlayingBack] = useState(false);
   const [playbackSpeed, setPlaybackSpeed] = useState<number>(1);
   const [selectedThreat, setSelectedThreat] = useState<ThreatMapFeedItem | null>(null);
-  const [mapError, setMapError] = useState<string | null>(null);
   const [reducedMotion, setReducedMotion] = useState(false);
-
-  const mapContainerRef = useRef<HTMLDivElement | null>(null);
-  const mapRef = useRef<maplibregl.Map | null>(null);
-  const popupRef = useRef<maplibregl.Popup | null>(null);
-  const feedRef = useRef<ThreatMapFeedItem[]>([]);
-  const countriesByCodeRef = useRef<Record<string, { alerts: number; critical: number; name: string }>>({});
-  const syncRef = useRef<(m: maplibregl.Map) => void>(() => {});
+  const [resetToken, setResetToken] = useState(0);
   const reqIdRef = useRef(0);
+  void buildEmpty;
 
   useEffect(() => {
     if (typeof window === "undefined" || !window.matchMedia) return;
@@ -239,14 +184,6 @@ export default function ThreatMapPage() {
     return sorted.slice(0, take);
   }, [data?.markers, playbackPct]);
 
-  feedRef.current = combinedFeed;
-
-  const countriesMap: Record<string, { alerts: number; critical: number; name: string }> = {};
-  for (const c of data?.countries || []) {
-    countriesMap[c.country_code.toUpperCase()] = { alerts: c.alerts, critical: c.critical, name: c.country_name };
-  }
-  countriesByCodeRef.current = countriesMap;
-
   const visibleArcs = useMemo(() => {
     if (!showArcs || !data?.arcs) return [];
     const markerIds = new Set(visibleMarkers.map((m) => m.alert_id));
@@ -264,299 +201,6 @@ export default function ThreatMapPage() {
     setPlaybackPct(100);
     setPlayingBack(false);
   };
-
-  const syncDataLayers = useCallback(
-    (map: maplibregl.Map) => {
-      const markerFeatures = visibleMarkers.map((m) => ({
-        type: "Feature" as const,
-        geometry: {
-          type: "Point" as const,
-          coordinates: [m.longitude, m.latitude] as [number, number],
-        },
-        properties: {
-          id: m.alert_id,
-          risk: m.risk,
-          severity: m.severity,
-          color: SEVERITY_COLORS[m.severity] || "#64748B",
-          asset_ref: m.asset_ref,
-          city: m.city || "",
-          country_name: m.country_name || "",
-        },
-      }));
-
-      const destFeatures = (data?.destination_assets || []).map((d) => ({
-        type: "Feature" as const,
-        geometry: {
-          type: "Point" as const,
-          coordinates: [d.longitude, d.latitude] as [number, number],
-        },
-        properties: {
-          asset_ref: d.asset_ref,
-          city: d.city,
-          alerts: d.alerts,
-        },
-      }));
-
-      const arcFeatures = visibleArcs.map((a) => ({
-        type: "Feature" as const,
-        geometry: {
-          type: "LineString" as const,
-          coordinates: [a.from, a.to],
-        },
-        properties: {
-          id: a.id,
-          color: SEVERITY_COLORS[a.severity] || "#64748B",
-        },
-      }));
-
-      const alertGeo = { type: "FeatureCollection" as const, features: markerFeatures };
-      const destGeo = { type: "FeatureCollection" as const, features: destFeatures };
-      const arcGeo = { type: "FeatureCollection" as const, features: arcFeatures };
-
-      const upsertSource = (id: string, geo: GeoJSON.FeatureCollection, extra?: Partial<maplibregl.GeoJSONSourceSpecification>) => {
-        if (!map.getSource(id)) {
-          map.addSource(id, { type: "geojson", data: geo, ...extra });
-        } else {
-          (map.getSource(id) as maplibregl.GeoJSONSource).setData(geo);
-        }
-      };
-
-      upsertSource("soc-alerts", alertGeo, { cluster: true, clusterMaxZoom: 5, clusterRadius: 42 });
-      upsertSource("soc-alerts-raw", alertGeo);
-      upsertSource("soc-destinations", destGeo);
-      upsertSource("soc-arcs", arcGeo);
-
-      if (!map.getLayer("soc-arcs-line")) {
-        map.addLayer({
-          id: "soc-arcs-line",
-          type: "line",
-          source: "soc-arcs",
-          paint: {
-            "line-color": ["get", "color"],
-            "line-width": 1.75,
-            "line-opacity": showArcs ? 0.6 : 0,
-            "line-dasharray": reducedMotion ? [1, 0] : [2, 2],
-          },
-        });
-      } else {
-        map.setPaintProperty("soc-arcs-line", "line-opacity", showArcs ? 0.6 : 0);
-      }
-
-      if (!map.getLayer("soc-heatmap")) {
-        map.addLayer({
-          id: "soc-heatmap",
-          type: "heatmap",
-          source: "soc-alerts-raw",
-          layout: { visibility: showHeatmap ? "visible" : "none" },
-          paint: {
-            "heatmap-weight": ["interpolate", ["linear"], ["get", "risk"], 0, 0.2, 100, 1],
-            "heatmap-intensity": 1.1,
-            "heatmap-radius": 28,
-            "heatmap-opacity": 0.7,
-            "heatmap-color": [
-              "interpolate",
-              ["linear"],
-              ["heatmap-density"],
-              0,
-              "rgba(59, 130, 246, 0)",
-              0.3,
-              "rgba(59, 130, 246, 0.5)",
-              0.6,
-              "rgba(245, 158, 11, 0.7)",
-              1,
-              "rgba(244, 63, 94, 0.9)",
-            ],
-          },
-        });
-      } else {
-        map.setLayoutProperty("soc-heatmap", "visibility", showHeatmap ? "visible" : "none");
-      }
-
-      if (!map.getLayer("soc-destinations-ring")) {
-        map.addLayer({
-          id: "soc-destinations-ring",
-          type: "circle",
-          source: "soc-destinations",
-          paint: {
-            "circle-color": "transparent",
-            "circle-radius": 10,
-            "circle-stroke-width": 2,
-            "circle-stroke-color": "#0EA5E9",
-          },
-        });
-      }
-
-      if (!map.getLayer("soc-clusters")) {
-        map.addLayer({
-          id: "soc-clusters",
-          type: "circle",
-          source: "soc-alerts",
-          filter: ["has", "point_count"],
-          paint: {
-            "circle-color": "#2563EB",
-            "circle-radius": ["step", ["get", "point_count"], 15, 5, 20, 15, 26],
-            "circle-opacity": 0.85,
-            "circle-stroke-width": 2,
-            "circle-stroke-color": "#FFFFFF",
-          },
-        });
-      }
-
-      if (!map.getLayer("soc-cluster-count")) {
-        map.addLayer({
-          id: "soc-cluster-count",
-          type: "symbol",
-          source: "soc-alerts",
-          filter: ["has", "point_count"],
-          layout: {
-            "text-field": "{point_count_abbreviated}",
-            "text-size": 12,
-          },
-          paint: { "text-color": "#FFFFFF" },
-        });
-      }
-
-      if (!map.getLayer("soc-unclustered-halo")) {
-        map.addLayer({
-          id: "soc-unclustered-halo",
-          type: "circle",
-          source: "soc-alerts",
-          filter: ["!", ["has", "point_count"]],
-          paint: {
-            "circle-color": ["get", "color"],
-            "circle-radius": ["interpolate", ["linear"], ["get", "risk"], 20, 12, 100, 19],
-            "circle-opacity": 0.24,
-          },
-        });
-      }
-
-      if (!map.getLayer("soc-unclustered-point")) {
-        map.addLayer({
-          id: "soc-unclustered-point",
-          type: "circle",
-          source: "soc-alerts",
-          filter: ["!", ["has", "point_count"]],
-          paint: {
-            "circle-color": ["get", "color"],
-            "circle-radius": ["interpolate", ["linear"], ["get", "risk"], 20, 5.5, 100, 9],
-            "circle-stroke-width": 1.5,
-            "circle-stroke-color": "#FFFFFF",
-          },
-        });
-      }
-    },
-    [data?.destination_assets, reducedMotion, showArcs, showHeatmap, visibleArcs, visibleMarkers]
-  );
-
-  useEffect(() => {
-    if (!mapContainerRef.current || mapRef.current) return;
-    try {
-      maplibregl.setWorkerUrl("/geo/maplibre-gl-worker.mjs");
-      const map = new maplibregl.Map({
-        container: mapContainerRef.current,
-        style: buildMapStyle(resolved, visualMode),
-        center: [12, 22],
-        zoom: 1.45,
-        attributionControl: false,
-      });
-
-      map.addControl(new maplibregl.NavigationControl({ showCompass: false }), "top-right");
-      const popup = new maplibregl.Popup({ closeButton: false, closeOnClick: false, maxWidth: "240px" });
-      popupRef.current = popup;
-
-      map.on("load", () => syncRef.current(map));
-
-      map.on("click", "soc-unclustered-point", (e: MapLayerMouseEvent) => {
-        const alertId = e.features?.[0]?.properties?.id;
-        if (!alertId) return;
-        const found = feedRef.current.find((m) => m.alert_id === alertId);
-        if (found) setSelectedThreat(found);
-      });
-
-      map.on("click", "soc-clusters", async (e: MapLayerMouseEvent) => {
-        const features = map.queryRenderedFeatures(e.point, { layers: ["soc-clusters"] });
-        const clusterId = features[0]?.properties?.cluster_id;
-        if (!clusterId) return;
-        const src = map.getSource("soc-alerts") as maplibregl.GeoJSONSource | undefined;
-        if (!src) return;
-        try {
-          const zoom = await src.getClusterExpansionZoom(clusterId);
-          const geom = features[0].geometry as GeoJSON.Point;
-          map.easeTo({ center: geom.coordinates as [number, number], zoom, duration: reducedMotion ? 0 : 400 });
-        } catch {
-          // ignore
-        }
-      });
-
-      map.on("mousemove", "countries-fill", (e: MapLayerMouseEvent) => {
-        const props = e.features?.[0]?.properties || {};
-        const name = String(props.name || props.NAME || props.ADMIN || "");
-        const iso = String(props.iso_a2 || props.ISO_A2 || props.id || "").toUpperCase();
-        if (!name) {
-          popup.remove();
-          return;
-        }
-        const stat = countriesByCodeRef.current[iso];
-        const detail = stat ? `${stat.alerts} alert(s), ${stat.critical} critical` : "0 observed alerts";
-        popup
-          .setLngLat(e.lngLat)
-          .setHTML(`<div style="font-size:11px;line-height:1.3"><strong>${name}</strong><div>${detail}</div></div>`)
-          .addTo(map);
-      });
-
-      map.on("mouseleave", "countries-fill", () => popup.remove());
-      map.on("mouseenter", "soc-unclustered-point", () => {
-        map.getCanvas().style.cursor = "pointer";
-      });
-      map.on("mouseleave", "soc-unclustered-point", () => {
-        map.getCanvas().style.cursor = "";
-      });
-      map.on("error", () => {
-        // Ignore transient style warnings
-      });
-
-      mapRef.current = map;
-      setMapError(null);
-    } catch (err) {
-      setMapError(err instanceof Error ? err.message : "Interactive WebGL map unavailable in this browser.");
-    }
-
-    return () => {
-      popupRef.current?.remove();
-      popupRef.current = null;
-      if (mapRef.current) {
-        mapRef.current.remove();
-        mapRef.current = null;
-      }
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  syncRef.current = syncDataLayers;
-
-  useEffect(() => {
-    const map = mapRef.current;
-    if (!map) return;
-    map.setStyle(buildMapStyle(resolved, visualMode));
-    map.once("style.load", () => syncRef.current(map));
-  }, [resolved, visualMode]);
-
-  useEffect(() => {
-    const map = mapRef.current;
-    if (!map) return;
-    if (map.isStyleLoaded()) {
-      syncDataLayers(map);
-    } else {
-      map.once("idle", () => syncRef.current(map));
-    }
-  }, [syncDataLayers]);
-
-  useEffect(() => {
-    const map = mapRef.current;
-    if (!map) return;
-    const t = window.setTimeout(() => map.resize(), 180);
-    return () => window.clearTimeout(t);
-  }, [fullscreen]);
 
   const summary = data?.summary || {
     total_alerts: 0,
@@ -638,7 +282,7 @@ export default function ThreatMapPage() {
             variant="default"
             size="sm"
             aria-label="Reset map view"
-            onClick={() => mapRef.current?.easeTo({ center: [12, 22], zoom: 1.45, duration: reducedMotion ? 0 : 400 })}
+            onClick={() => setResetToken((t) => t + 1)}
           >
             <RotateCcw className="h-3.5 w-3.5" />
           </Button>
@@ -837,37 +481,20 @@ export default function ThreatMapPage() {
       {/* Main Map + Right Panels */}
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
         <Card className="relative overflow-hidden xl:col-span-8">
-          <div className="relative h-[430px] w-full sm:h-[500px]">
-            {mapError ? (
-              <div className="flex h-full flex-col items-center justify-center p-6 text-center">
-                <Globe2 className="h-10 w-10 text-[var(--muted)]" />
-                <p className="mt-2 text-sm font-medium text-[var(--ink)]">Map Renderer Fallback Active</p>
-                <p className="mt-1 max-w-md text-xs text-[var(--muted)]">{mapError}</p>
-              </div>
-            ) : (
-              <div ref={mapContainerRef} className="h-full w-full" data-testid="threat-map-canvas" />
-            )}
-
-            {/* Legend Overlay */}
-            <div className="pointer-events-auto absolute bottom-3 left-3 flex flex-wrap items-center gap-3 rounded-xl border border-[var(--border)] bg-[var(--surface)]/90 px-3 py-1.5 text-[11px] backdrop-blur-md">
-              {(["critical", "high", "medium", "low", "informational"] as SeverityLevel[]).map((sev) => (
-                <span key={sev} className="flex items-center gap-1.5 text-[var(--ink)]">
-                  <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: SEVERITY_COLORS[sev] }} />
-                  {titleCase(sev)}
-                </span>
-              ))}
-              <span className="flex items-center gap-1.5 text-[var(--muted)]">
-                <span className="h-2.5 w-2.5 rounded-full border-2 border-sky-500" />
-                Target Asset
-              </span>
-            </div>
-
-            {loading && (
-              <div className="absolute right-3 top-3 rounded-lg border border-[var(--border)] bg-[var(--surface)]/90 px-2.5 py-1 text-[11px] text-[var(--muted)]">
-                Refreshing markers…
-              </div>
-            )}
-          </div>
+          <WorldThreatMap
+            data={data}
+            visibleMarkers={visibleMarkers}
+            visibleArcs={visibleArcs}
+            theme={resolved}
+            visualMode={visualMode}
+            showHeatmap={showHeatmap}
+            showArcs={showArcs}
+            reducedMotion={reducedMotion}
+            loading={loading}
+            heightClass="h-[430px] sm:h-[500px]"
+            onSelectThreat={(item) => setSelectedThreat(item)}
+            resetToken={resetToken}
+          />
         </Card>
 
         <div className="space-y-4 xl:col-span-4">
@@ -1012,12 +639,7 @@ export default function ThreatMapPage() {
                 <button
                   key={m.alert_id}
                   type="button"
-                  onClick={() => {
-                    setSelectedThreat(m);
-                    if (m.latitude != null && m.longitude != null) {
-                      mapRef.current?.easeTo({ center: [m.longitude, m.latitude], zoom: 3.5, duration: reducedMotion ? 0 : 400 });
-                    }
-                  }}
+                  onClick={() => setSelectedThreat(m)}
                   className="flex w-full items-center justify-between rounded-lg border border-[var(--border)] px-3 py-2 text-left transition hover:bg-[var(--elevated)]"
                 >
                   <div className="min-w-0">
