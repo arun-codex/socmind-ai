@@ -1,0 +1,19 @@
+[Unit]
+Description=SOCMind Airtel verified WAN polling (owner-authenticated local browser)
+After=graphical-session.target
+PartOf=graphical-session.target
+StartLimitIntervalSec=600
+StartLimitBurst=3
+
+[Service]
+Type=simple
+UMask=0077
+EnvironmentFile=%h/.config/socmind-airtel-polling/polling.env
+ExecStart=%h/.local/share/socmind-airtel-polling/venv/bin/python %h/.local/share/socmind-airtel-polling/airtel_browser_poll.py upload
+Restart=on-failure
+RestartPreventExitStatus=78
+RestartSec=60
+NoNewPrivileges=true
+
+[Install]
+WantedBy=graphical-session.target
