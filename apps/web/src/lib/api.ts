@@ -900,4 +900,66 @@ export const api = {
       total: number;
       data_mode: DataMode;
     }>(`/infra/timeline?data_mode=${data_mode}&limit=${limit}`),
+
+  // Phase 6.0: Network Access Control (NAC)
+  nacOverview: (data_mode: DataMode = "live", assetId?: string) => {
+    const qs = new URLSearchParams({ data_mode });
+    if (assetId) qs.set("asset_id", assetId);
+    return request<{
+      asset: { id: string; name: string; asset_type: string; data_mode: DataMode } | null;
+      auto_block_enabled: boolean;
+      capabilities: Array<{
+        capability_key: string;
+        label: string;
+        status: "supported" | "unsupported" | "pending_discovery";
+        evidence_note: string | null;
+        verified_at: string | null;
+      }>;
+      devices: Array<{
+        id: string;
+        mac_address: string;
+        ip_address: string | null;
+        hostname: string | null;
+        vendor: string | null;
+        status: string;
+        is_known: boolean;
+        first_seen_at: string;
+        last_seen_at: string;
+        protected: boolean;
+        protection_reason: string | null;
+        access_state: "allowed" | "blocked" | "paused" | "quarantined" | "scheduled";
+        paused_until: string | null;
+        bandwidth_limit_kbps: number | null;
+        rx_bytes: number | null;
+        tx_bytes: number | null;
+      }>;
+      commands: Array<{
+        id: string;
+        device_id: string;
+        mac_address: string;
+        action: string;
+        status: string;
+        expires_at: string;
+        verification_note: string | null;
+        created_at: string;
+      }>;
+    }>(`/nac/overview?${qs.toString()}`);
+  },
+  nacSetProtection: (deviceId: string, body: { protected: boolean; reason?: string }) =>
+    request<{ device_id: string; protected: boolean; protection_reason: string | null }>(
+      `/nac/devices/${encodeURIComponent(deviceId)}/protection`,
+      { method: "PATCH", body: JSON.stringify(body) }
+    ),
+  nacQueueCommand: (body: {
+    asset_id: string;
+    device_id: string;
+    action: "block" | "unblock" | "pause" | "resume" | "quarantine" | "unquarantine" | "schedule" | "bandwidth_limit";
+    confirm: boolean;
+    duration_minutes?: number;
+    bandwidth_limit_kbps?: number;
+  }) => request<{ id: string; status: string }>("/nac/commands", { method: "POST", body: JSON.stringify(body) }),
+  nacRollbackCommand: (commandId: string) =>
+    request<{ id: string; status: string }>(`/nac/commands/${encodeURIComponent(commandId)}/rollback`, {
+      method: "POST",
+    }),
 };

@@ -22,6 +22,7 @@ import { useInfraStream } from "@/components/infra/use-infra-stream";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { EmptyState } from "@/components/ui/empty-state";
+import { NacPanel } from "@/components/features/nac-panel";
 
 interface NetDevice {
   id: string;
@@ -121,7 +122,7 @@ export default function NetworksPage() {
     opened_at: string;
   }>>([]);
   const [activeTab, setActiveTab] = useState<
-    "overview" | "devices" | "traffic" | "radios" | "cellular" | "health" | "events"
+    "overview" | "devices" | "traffic" | "radios" | "cellular" | "health" | "events" | "access"
   >("overview");
   const [integrationMode, setIntegrationMode] = useState<"syslog" | "edge" | "hybrid">("hybrid");
   const [deviceQuery, setDeviceQuery] = useState("");
@@ -315,6 +316,7 @@ export default function NetworksPage() {
             ["cellular", "Cellular / 5G"],
             ["health", "Router Health"],
             ["events", "Security Events"],
+            ["access", "Access Control"],
           ] as const
         ).map(([key, label]) => (
           <button
@@ -482,6 +484,8 @@ export default function NetworksPage() {
           )}
         </Card>
       )}
+
+      {activeTab === "access" && <NacPanel />}
 
       {activeTab === "events" && (
         <Card className="p-4 text-xs space-y-3">

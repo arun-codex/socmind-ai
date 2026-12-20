@@ -903,3 +903,127 @@ class EdgeIntelEpisode(Base):
     opened_at: Mapped[datetime] = mapped_column(UTCDateTime(), primary_key=True)
     last_observed_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
     alert_id: Mapped[uuid.UUID] = mapped_column(GUID(), ForeignKey("alerts.id"), unique=True, nullable=False)
+
+
+class NetworkAccessCapability(Base):
+    """Verified native access-control capability registry per router asset."""
+    __tablename__ = "network_access_capabilities"
+
+    id: Mapped[uuid.UUID] = mapped_column(GUID(), primary_key=True, default=uuid.uuid4)
+    asset_id: Mapped[uuid.UUID] = mapped_column(
+        GUID(), ForeignKey("infra_assets.id", ondelete="CASCADE"), nullable=False
+    )
+    capability_key: Mapped[str] = mapped_column(String(48), nullable=False)
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="pending_discovery")
+    evidence_note: Mapped[str | None] = mapped_column(String(400), nullable=True)
+    verified_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+
+    __table_args__ = (
+        UniqueConstraint("asset_id", "capability_key", name="uq_nac_cap_asset_key"),
+        CheckConstraint(
+            "status IN ('supported','unsupported','pending_discovery')",
+            name="ck_nac_cap_status",
+        ),
+    )
+
+
+class NetworkDevicePolicy(Base):
+    """Access-control state & protection flags per observed network device."""
+    __tablename__ = "network_device_policies"
+
+    id: Mapped[uuid.UUID] = mapped_column(GUID(), primary_key=True, default=uuid.uuid4)
+    device_id: Mapped[uuid.UUID] = mapped_column(
+        GUID(), ForeignKey("network_devices.id", ondelete="CASCADE"), nullable=False, unique=True
+    )
+    asset_id: Mapped[uuid.UUID] = mapped_column(
+        GUID(), ForeignKey("infra_assets.id", ondelete="CASCADE"), nullable=False
+    )
+    mac_address: Mapped[str] = mapped_column(String(32), nullable=False)
+    protected: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    protection_reason: Mapped[str | None] = mapped_column(String(160), nullable=True)
+    access_state: Mapped[str] = mapped_column(String(24), nullable=False, default="allowed")
+    paused_until: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    schedule_json: Mapped[dict | None] = mapped_column(JSONBType(), nullable=True)
+    bandwidth_limit_kbps: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    rx_bytes: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    tx_bytes: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(
+        GUID(), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+
+    __table_args__ = (
+        CheckConstraint(
+            "access_state IN ('allowed','blocked','paused','quarantined','scheduled')",
+            name="ck_nac_policy_state",
+        ),
+        Index("idx_nac_policy_asset_mac", "asset_id", "mac_address"),
+    )
+
+
+class NetworkDeviceHistory(Base):
+    """Audit-grade connection and access-control history per device."""
+    __tablename__ = "network_device_history"
+
+    id: Mapped[uuid.UUID] = mapped_column(GUID(), primary_key=True, default=uuid.uuid4)
+    device_id: Mapped[uuid.UUID] = mapped_column(
+        GUID(), ForeignKey("network_devices.id", ondelete="CASCADE"), nullable=False
+    )
+    asset_id: Mapped[uuid.UUID] = mapped_column(
+        GUID(), ForeignKey("infra_assets.id", ondelete="CASCADE"), nullable=False
+    )
+    event_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    ip_address: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    summary: Mapped[str] = mapped_column(String(320), nullable=False)
+    actor_id: Mapped[uuid.UUID | None] = mapped_column(
+        GUID(), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    recorded_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+
+    __table_args__ = (
+        Index("idx_nac_history_device_time", "device_id", "recorded_at"),
+    )
+
+
+class NetworkControlCommand(Base):
+    """Authenticated outbound command channel queue with expiry and replay nonce."""
+    __tablename__ = "network_control_commands"
+
+    id: Mapped[uuid.UUID] = mapped_column(GUID(), primary_key=True, default=uuid.uuid4)
+    asset_id: Mapped[uuid.UUID] = mapped_column(
+        GUID(), ForeignKey("infra_assets.id", ondelete="CASCADE"), nullable=False
+    )
+    device_id: Mapped[uuid.UUID] = mapped_column(
+        GUID(), ForeignKey("network_devices.id", ondelete="CASCADE"), nullable=False
+    )
+    mac_address: Mapped[str] = mapped_column(String(32), nullable=False)
+    action: Mapped[str] = mapped_column(String(32), nullable=False)
+    payload_json: Mapped[dict] = mapped_column(JSONBType(), nullable=False, default=dict)
+    previous_state_json: Mapped[dict] = mapped_column(JSONBType(), nullable=False, default=dict)
+    nonce: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="pending")
+    requested_by: Mapped[uuid.UUID] = mapped_column(GUID(), ForeignKey("users.id"), nullable=False)
+    confirmed_by_admin: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    confirmed_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    leased_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    completed_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    verification_note: Mapped[str | None] = mapped_column(String(400), nullable=True)
+    rollback_of_id: Mapped[uuid.UUID | None] = mapped_column(
+        GUID(), ForeignKey("network_control_commands.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+
+    __table_args__ = (
+        CheckConstraint(
+            "action IN ('block','unblock','pause','resume','quarantine','unquarantine','schedule','bandwidth_limit','rollback')",
+            name="ck_nac_cmd_action",
+        ),
+        CheckConstraint(
+            "status IN ('pending','leased','verified','failed','expired','rolled_back','rejected','unsupported')",
+            name="ck_nac_cmd_status",
+        ),
+        Index("idx_nac_cmd_asset_status", "asset_id", "status", "created_at"),
+    )
