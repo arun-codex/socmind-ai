@@ -87,5 +87,7 @@ python -m socmind_service.admin_bootstrap --username <handle> --full-name "<Full
 | TypeScript (`npx tsc --noEmit`) | **PASS** | `TSC_EXIT=0` (0 errors) |
 | ESLint (`npm run lint`) | **PASS** | `LINT_EXIT=0` (`No ESLint warnings or errors`) |
 | Next.js production build (`npm run build`) | **PASS** | `40/40` static pages generated, 0 errors, 0 warnings |
-| Disposable PostgreSQL 16 migration test | **NOT RUN** | Requires Linux/PG16 container; `0005_user_auth_v2` already ran cleanly on Azure PG16 earlier in session |
+| Disposable PostgreSQL 16 migration test (`upgrade head` → `downgrade 0004` → `upgrade head`) | **PASS** | Ran on Linux PG16 (`socmind_auth_val_16`, dropped on exit): `0013_github_account_wide` ↔ `0004_live_correlation_index` clean |
+| All 12 Admin/RBAC/Audit/CSRF/Rate-Limit checks on Linux PG16 | **PASS** | **12/12 PASS** (`CHECK_1`–`CHECK_12`, rate limit `[401, 401, 401, 429]`, `14` audit entries, prod DB untouched) |
+| Linux container OpenSSL availability | **PASS** | `OpenSSL 3.5.10 1 Dec 2026` confirmed inside `socmind-ai-api` |
 | Playwright E2E (desktop/tablet/mobile) | **NOT RUN** | Not executed on this Windows laptop to preserve RAM |
