@@ -96,6 +96,15 @@ export default function AdminUsersPage() {
   };
 
   const handleRoleStatus = async (u: User, role: UserRole, active: boolean) => {
+    const actionLabel =
+      u.active !== active
+        ? active
+          ? `reactivate account '${u.handle}'`
+          : `suspend account '${u.handle}'`
+        : `change role of '${u.handle}' from '${u.role}' to '${role}'`;
+    if (typeof window !== "undefined" && !window.confirm(`Confirm action: ${actionLabel}? Existing sessions for this user will be revoked.`)) {
+      return;
+    }
     try {
       await api.updateUser(u.id, { role, active });
       notify(`Updated ${u.handle} → ${role} (${active ? "active" : "suspended"}).`);
@@ -106,6 +115,9 @@ export default function AdminUsersPage() {
   };
 
   const handleApprove = async (u: User) => {
+    if (typeof window !== "undefined" && !window.confirm(`Approve registration for '${u.handle}' with read-only Viewer role?`)) {
+      return;
+    }
     try {
       await api.approveAdminUser(u.id, "viewer");
       notify(`Approved ${u.handle} as Viewer.`);
@@ -116,6 +128,9 @@ export default function AdminUsersPage() {
   };
 
   const handleRevokeSessions = async (u: User) => {
+    if (typeof window !== "undefined" && !window.confirm(`Revoke all active sessions for '${u.handle}'? They will be signed out immediately.`)) {
+      return;
+    }
     try {
       const res = await api.revokeAdminUserSessions(u.id);
       notify(`Revoked ${res.sessions_revoked} session(s) for ${u.handle}.`);
@@ -126,6 +141,9 @@ export default function AdminUsersPage() {
   };
 
   const handleInitiateReset = async (u: User) => {
+    if (typeof window !== "undefined" && !window.confirm(`Send a single-use password reset link to '${u.handle}'?`)) {
+      return;
+    }
     try {
       await api.initiateAdminPasswordReset(u.id);
       notify(`Password reset email sent to ${u.handle}.`);

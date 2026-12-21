@@ -190,7 +190,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       .slice(0, 10);
   }, [openAlerts, cmdQuery]);
 
-  const PUBLIC_AUTH_ROUTES = ["/login", "/register", "/forgot-password", "/reset-password", "/verify-email"];
+  const PUBLIC_AUTH_ROUTES = ["/login", "/register", "/signup", "/forgot-password", "/reset-password", "/verify-email"];
   const isPublicAuthRoute = PUBLIC_AUTH_ROUTES.some((r) => pathname === r || pathname?.startsWith(`${r}/`));
 
   if (isPublicAuthRoute) {

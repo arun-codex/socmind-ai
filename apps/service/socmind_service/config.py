@@ -32,6 +32,8 @@ class Settings(BaseSettings):
     password_reset_ttl_minutes: int = 30
     email_verification_ttl_hours: int = 24
     mfa_encryption_key: str = ""
+    # Strictly forbidden in production; enables explicit local-only reset link when SMTP is absent
+    local_dev_reset_preview: bool = False
 
     # Optional SMTP email settings (disabled by default; never hardcode credentials)
     smtp_enabled: bool = False
@@ -131,6 +133,8 @@ class Settings(BaseSettings):
                 raise ValueError("ALLOWED_ORIGIN must use HTTPS in production.")
             if self.database_url.startswith("sqlite"):
                 raise ValueError("Production environment requires PostgreSQL, not SQLite.")
+            if self.local_dev_reset_preview:
+                raise ValueError("LOCAL_DEV_RESET_PREVIEW must be false when ENVIRONMENT=production.")
         return self
 
 

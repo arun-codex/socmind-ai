@@ -596,6 +596,41 @@ def forgot_password(body: EmailIn, request: Request, db: Session = Depends(get_d
     check_same_origin(request)
     s = get_settings()
     if not smtp_is_configured():
+        if s.environment == "development" and s.local_dev_reset_preview:
+            ip = _client_ip(request)
+            if not rate_limiter.check(f"forgot:{ip}", s.auth_rate_limit_per_min, 60):
+                raise api_error(429, "RATE_LIMITED", "Too many password reset requests. Please try again shortly.", request)
+            email = body.email.strip().lower()
+            user = db.scalar(select(User).where(func.lower(User.email) == email))
+            dev_reset_url: str | None = None
+            if user is not None and user.active:
+                now = _utcnow()
+                raw_token = secrets.token_urlsafe(32)
+                db.add(
+                    PasswordResetToken(
+                        id=uuid.uuid4(),
+                        user_id=user.id,
+                        token_hash=digest_token(raw_token),
+                        created_at=now,
+                        expires_at=now + timedelta(minutes=s.password_reset_ttl_minutes),
+                    )
+                )
+                dev_reset_url = f"{s.allowed_origin.rstrip('/')}/reset-password?token={raw_token}"
+                _audit_auth(
+                    db,
+                    actor_id=user.id,
+                    action="auth.password_reset_requested",
+                    target_id=str(user.id),
+                    request=request,
+                    outcome="success",
+                    summary={"mode": "local_dev_preview"},
+                )
+                db.commit()
+            return {
+                "message": "Local development mode (SMTP disabled): if an active account matches, use the generated reset link.",
+                "local_dev_mode": True,
+                "local_dev_reset_url": dev_reset_url,
+            }
         raise api_error(
             503,
             "EMAIL_UNAVAILABLE",
