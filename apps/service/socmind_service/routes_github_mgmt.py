@@ -110,6 +110,32 @@ def _mgmt_token() -> str:
     return os.getenv("GITHUB_MGMT_TOKEN", "").strip()
 
 
+def _mgmt_app_configured() -> bool:
+    return bool(
+        os.getenv("GITHUB_MGMT_APP_ID", "").strip()
+        and os.getenv("GITHUB_MGMT_INSTALLATION_ID", "").strip()
+        and os.getenv("GITHUB_MGMT_APP_PRIVATE_KEY_PATH", "").strip()
+    )
+
+
+def _resolve_mgmt_credentials() -> tuple[str | None, str]:
+    import sys
+    from pathlib import Path
+
+    col_dir = str(Path(__file__).resolve().parents[3] / "collector")
+    if col_dir not in sys.path:
+        sys.path.insert(0, col_dir)
+    from github_app_auth import resolve_token_from_env
+
+    return resolve_token_from_env(
+        app_id_var="GITHUB_MGMT_APP_ID",
+        install_id_var="GITHUB_MGMT_INSTALLATION_ID",
+        key_path_var="GITHUB_MGMT_APP_PRIVATE_KEY_PATH",
+        pat_var="GITHUB_MGMT_TOKEN",
+        api_base=get_settings().github_api_base,
+    )
+
+
 def _op_to_dict(op: GitHubMgmtOperation) -> dict:
     return {
         "id": str(op.id),
@@ -160,7 +186,8 @@ def mgmt_status(_ctx: AuthContext = Depends(require_staff)):
     s = get_settings()
     return {
         "readonly_token_configured": bool(s.github_token.strip()),
-        "mgmt_token_configured": bool(_mgmt_token()),
+        "mgmt_token_configured": bool(_mgmt_token()) or _mgmt_app_configured(),
+        "mgmt_auth_mode": "github_app" if _mgmt_app_configured() else ("pat" if _mgmt_token() else "none"),
         "github_app_configured": bool(os.getenv("GITHUB_APP_ID", "").strip() and os.getenv("GITHUB_APP_PRIVATE_KEY_PATH", "").strip()),
         "default_write_branch_policy": "review/*",
         "branch_protection_bypass_allowed": False,
@@ -327,10 +354,11 @@ def execute_operation(
     if op.requires_owner_approval and not (op.owner_approved and isinstance(server_approval, dict) and server_approval.get("approved_by_id")):
         _err(403, "OWNER_APPROVAL_REQUIRED", f"Sensitive action '{op.action}' requires recorded server-side approval via POST /approve.")
 
-    if not _mgmt_token():
+    token, auth_mode = _resolve_mgmt_credentials()
+    if not token:
         op.status = "unsupported"
         op.completed_at = now
-        op.verification_note = "GITHUB_MGMT_TOKEN is not configured on backend; live write refused (never simulated)."
+        op.verification_note = "Neither GITHUB_MGMT_APP_* nor GITHUB_MGMT_TOKEN is configured on backend; live write refused (never simulated)."
         record_audit(
             db,
             actor_id=ctx.user.id,
@@ -360,7 +388,7 @@ def execute_operation(
         sys.path.insert(0, col_dir)
     from github_write_engine import GitHubWriteEngine
 
-    engine = GitHubWriteEngine(token=_mgmt_token(), api_base=get_settings().github_api_base)
+    engine = GitHubWriteEngine(token=token, api_base=get_settings().github_api_base)
     res = engine.execute_and_verify(
         action=op.action,
         repo_full_name=op.repo_full_name,

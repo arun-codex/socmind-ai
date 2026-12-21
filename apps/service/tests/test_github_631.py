@@ -135,3 +135,43 @@ def test_write_engine_all_verified_operations():
         assert eng.execute_and_verify(action="workflow_dispatch", repo_full_name="t/r", target_ref="review/test", payload={"workflow_id": "ci.yml"}, client=c).ok
         assert eng.execute_and_verify(action="workflow_cancel", repo_full_name="t/r", target_ref=None, payload={"run_id": 77}, client=c).ok
         assert eng.execute_and_verify(action="release_create", repo_full_name="t/r", target_ref="v0.1-test", payload={"tag_name": "v0.1-test"}, client=c).ok
+
+
+def test_renewable_github_app_jwt_and_env_resolution(tmp_path, monkeypatch):
+    import os
+    import subprocess
+    from datetime import datetime, timedelta, timezone
+    from github_app_auth import resolve_token_from_env, sign_app_jwt_openssl
+
+    key_file = tmp_path / "test_app.pem"
+    subprocess.run(["openssl", "genrsa", "-out", str(key_file), "2048"], check=True, capture_output=True)
+    os.chmod(key_file, 0o600)
+
+    jwt_tok = sign_app_jwt_openssl("12345", key_file)
+    assert len(jwt_tok.split(".")) == 3
+
+    # Loose permissions must be rejected
+    os.chmod(key_file, 0o644)
+    with pytest.raises(ValueError):
+        sign_app_jwt_openssl("12345", key_file)
+    os.chmod(key_file, 0o600)
+
+    monkeypatch.setenv("GITHUB_MGMT_APP_ID", "12345")
+    monkeypatch.setenv("GITHUB_MGMT_INSTALLATION_ID", "67890")
+    monkeypatch.setenv("GITHUB_MGMT_APP_PRIVATE_KEY_PATH", str(key_file))
+    monkeypatch.setenv("GITHUB_MGMT_TOKEN", "ghp_fallback_pat")
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        assert req.headers["Authorization"].startswith("Bearer ")
+        exp = (datetime.now(timezone.utc) + timedelta(minutes=30)).isoformat().replace("+00:00", "Z")
+        return httpx.Response(201, json={"token": "ghs_renewable_app_token", "expires_at": exp})
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as c:
+        tok, mode = resolve_token_from_env(
+            app_id_var="GITHUB_MGMT_APP_ID",
+            install_id_var="GITHUB_MGMT_INSTALLATION_ID",
+            key_path_var="GITHUB_MGMT_APP_PRIVATE_KEY_PATH",
+            pat_var="GITHUB_MGMT_TOKEN",
+            client=c,
+        )
+    assert mode == "github_app" and tok == "ghs_renewable_app_token"
