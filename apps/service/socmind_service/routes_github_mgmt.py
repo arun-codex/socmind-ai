@@ -146,8 +146,13 @@ class PlanOperationRequest(StrictModel):
 
 class ExecuteOperationRequest(StrictModel):
     confirm: bool = False
-    owner_approved: bool = False
+    owner_approved: bool = False  # Ignored for sensitive ops; server-side /approve is mandatory.
     nonce: str = Field(min_length=16, max_length=64)
+
+
+class ApproveOperationRequest(StrictModel):
+    approval_note: str = Field(min_length=4, max_length=240)
+    confirm: bool = False
 
 
 @router_github_mgmt.get("/status")
@@ -191,12 +196,17 @@ def plan_operation(
     if not REPO_RE.fullmatch(repo):
         _err(422, "INVALID_REPO_NAME", "Repository must match 'owner/repo'.")
 
-    # Enforce per-repo read-only / archived restrictions
+    # Enforce per-repo read-only / archived / collaborator restrictions
     repo_asset = db.scalar(select(InfraAsset).where(InfraAsset.asset_type == "github_repo", InfraAsset.target == repo))
     if repo_asset:
         ctrl = db.get(GitHubRepoControl, repo_asset.id)
         if ctrl and (ctrl.read_only or ctrl.is_archived):
             _err(403, "REPO_READ_ONLY", f"Repository '{repo}' is read-only or archived; write operation refused.")
+        owner_acct = os.getenv("GITHUB_OWNER_ACCOUNT", "").strip().lower()
+        if owner_acct and not repo.lower().startswith(f"{owner_acct}/"):
+            caps = (ctrl.capabilities_json or {}) if ctrl else {}
+            if not caps.get("write_authorized"):
+                _err(403, "COLLABORATOR_WRITE_NOT_AUTHORIZED", f"Collaborator repository '{repo}' is not authorized for write operations.")
 
     # Never allow secret values in metadata!
     forbidden_keys = {"secret", "secret_value", "token", "password", "private_key"}
@@ -244,6 +254,51 @@ def plan_operation(
     return _op_to_dict(op)
 
 
+@router_github_mgmt.post("/operations/{op_id}/approve", dependencies=[Depends(require_csrf)])
+def approve_operation(
+    op_id: uuid.UUID,
+    body: ApproveOperationRequest,
+    request: Request,
+    ctx: AuthContext = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    if not body.confirm:
+        _err(422, "CONFIRMATION_REQUIRED", "Explicit confirm=true is required to record owner approval.")
+    op = db.scalar(select(GitHubMgmtOperation).where(GitHubMgmtOperation.id == op_id).with_for_update())
+    if not op:
+        _err(404, "OPERATION_NOT_FOUND", "Operation not found.")
+    if op.status not in ("awaiting_approval", "planned"):
+        _err(409, "INVALID_OPERATION_STATE", f"Cannot approve operation in status '{op.status}'.")
+    now = _now()
+    if op.expires_at < now:
+        op.status = "expired"
+        op.completed_at = now
+        db.commit()
+        _err(409, "OPERATION_EXPIRED", "Operation expired before approval.")
+    op.owner_approved = True
+    payload = dict(op.payload_json or {})
+    payload["server_approval"] = {
+        "approved_by_id": str(ctx.user.id),
+        "approved_by_handle": ctx.user.handle,
+        "approved_at": now.isoformat(),
+        "note": body.approval_note[:240],
+    }
+    op.payload_json = payload
+    op.status = "planned"
+    record_audit(
+        db,
+        actor_id=ctx.user.id,
+        action="github_mgmt.owner_approved",
+        target_type="github_mgmt_operation",
+        target_id=str(op.id),
+        request_id=get_request_id(request),
+        outcome="success",
+        change_summary={"repo": op.repo_full_name, "action": op.action, "note": body.approval_note[:120]},
+    )
+    db.commit()
+    return _op_to_dict(op)
+
+
 @router_github_mgmt.post("/operations/{op_id}/execute", dependencies=[Depends(require_csrf)])
 def execute_operation(
     op_id: uuid.UUID,
@@ -267,10 +322,11 @@ def execute_operation(
         op.completed_at = now
         db.commit()
         _err(409, "OPERATION_EXPIRED", "Operation expired before execution.")
-    if op.requires_owner_approval and not body.owner_approved:
-        _err(403, "OWNER_APPROVAL_REQUIRED", f"Sensitive action '{op.action}' requires explicit owner_approved=true.")
+    # Never trust client-supplied owner_approved=true; require server-recorded /approve!
+    server_approval = (op.payload_json or {}).get("server_approval")
+    if op.requires_owner_approval and not (op.owner_approved and isinstance(server_approval, dict) and server_approval.get("approved_by_id")):
+        _err(403, "OWNER_APPROVAL_REQUIRED", f"Sensitive action '{op.action}' requires recorded server-side approval via POST /approve.")
 
-    op.owner_approved = body.owner_approved
     if not _mgmt_token():
         op.status = "unsupported"
         op.completed_at = now
@@ -287,12 +343,45 @@ def execute_operation(
         db.commit()
         _err(409, "MGMT_CREDENTIAL_NOT_CONFIGURED", op.verification_note)
 
-    # Actual live writes remain explicitly gated behind dedicated disposable-repo verification.
-    op.status = "unsupported"
-    op.completed_at = now
-    op.verification_note = "Live GitHub write adapter awaits owner-authorized disposable test repository verification."
+    allowed_test = os.getenv("GITHUB_MGMT_ALLOWED_TEST_REPO", "").strip()
+    live_approved = os.getenv("GITHUB_MGMT_LIVE_APPROVED", "").strip().lower() == "true"
+    if not live_approved and op.repo_full_name != allowed_test:
+        op.status = "unsupported"
+        op.completed_at = now
+        op.verification_note = "Live GitHub writes are restricted to GITHUB_MGMT_ALLOWED_TEST_REPO until owner approves account-wide writes."
+        db.commit()
+        _err(409, "DISPOSABLE_TEST_REQUIRED", op.verification_note)
+
+    import sys
+    from pathlib import Path
+
+    col_dir = str(Path(__file__).resolve().parents[3] / "collector")
+    if col_dir not in sys.path:
+        sys.path.insert(0, col_dir)
+    from github_write_engine import GitHubWriteEngine
+
+    engine = GitHubWriteEngine(token=_mgmt_token(), api_base=get_settings().github_api_base)
+    res = engine.execute_and_verify(
+        action=op.action,
+        repo_full_name=op.repo_full_name,
+        target_ref=op.target_ref,
+        payload=op.payload_json or {},
+    )
+    op.completed_at = _now()
+    op.verification_note = res.verification_note[:400]
+    op.status = "executed_verified" if res.ok else "failed"
+    record_audit(
+        db,
+        actor_id=ctx.user.id,
+        action="github_mgmt.executed_verified" if res.ok else "github_mgmt.execute_failed",
+        target_type="github_mgmt_operation",
+        target_id=str(op.id),
+        request_id=get_request_id(request),
+        outcome="success" if res.ok else "failure",
+        change_summary={"repo": op.repo_full_name, "action": op.action, "note": res.verification_note[:160]},
+    )
     db.commit()
-    _err(409, "DISPOSABLE_TEST_REQUIRED", op.verification_note)
+    return _op_to_dict(op)
 
 
 @router_github_mgmt.post("/operations/{op_id}/cancel", dependencies=[Depends(require_csrf)])
